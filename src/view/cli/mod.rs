@@ -39,6 +39,9 @@ pub enum CliCommand {
         /// 目标扫描语言（auto=自动全语言混合扫描 | rust | cpp）
         #[arg(long, value_enum, default_value_t = CliLang::Auto)]
         lang: CliLang,
+        /// 排除匹配的相对目录或文件（可重复传入，支持目录前缀/目录名/glob，如 --exclude src/include/rapidjson）
+        #[arg(short = 'e', long = "exclude")]
+        exclude: Vec<String>,
         /// 终端输出格式（text | json | markdown）
         #[arg(short, long, value_enum, default_value_t = ReportFormat::Text)]
         format: ReportFormat,
@@ -77,6 +80,9 @@ pub enum CliCommand {
         /// 目标扫描语言（auto=自动全语言混合扫描 | rust | cpp）
         #[arg(long, value_enum, default_value_t = CliLang::Auto)]
         lang: CliLang,
+        /// 排除匹配的相对目录或文件（可重复传入，支持目录前缀/目录名/glob）
+        #[arg(short = 'e', long = "exclude")]
+        exclude: Vec<String>,
         /// 输出目录
         #[arg(short, long, default_value = ".code-shape")]
         out_dir: PathBuf,
@@ -112,6 +118,9 @@ pub enum CliCommand {
         /// 目标扫描语言（auto=自动全语言混合扫描 | rust | cpp）
         #[arg(long, value_enum, default_value_t = CliLang::Auto)]
         lang: CliLang,
+        /// 排除匹配的相对目录或文件（可重复传入，支持目录前缀/目录名/glob）
+        #[arg(short = 'e', long = "exclude")]
+        exclude: Vec<String>,
         /// 终端输出格式（text | json | markdown）
         #[arg(short, long, value_enum, default_value_t = ReportFormat::Text)]
         format: ReportFormat,
@@ -255,6 +264,7 @@ pub fn dispatch_cli(
         CliCommand::Analyze {
             path,
             lang,
+            exclude,
             format,
             json,
             out_dir,
@@ -271,6 +281,7 @@ pub fn dispatch_cli(
                 analyze_cmd::AnalyzeCmdInput {
                     path,
                     lang: LanguageFilter::from(lang),
+                    excludes: exclude,
                     format: effective_fmt,
                     out_dir,
                     modes: mode.to_modes(),
@@ -289,6 +300,7 @@ pub fn dispatch_cli(
         CliCommand::Render {
             path,
             lang,
+            exclude,
             out_dir,
             mode,
             format,
@@ -302,6 +314,7 @@ pub fn dispatch_cli(
                 render_cmd::RenderCmdInput {
                     path,
                     lang: LanguageFilter::from(lang),
+                    excludes: exclude,
                     out_dir,
                     modes: mode.to_modes(),
                     format: ImageFormat::from(format),
@@ -320,6 +333,7 @@ pub fn dispatch_cli(
             before,
             after,
             lang,
+            exclude,
             format,
             json,
             out_dir,
@@ -332,6 +346,7 @@ pub fn dispatch_cli(
                     before,
                     after,
                     lang: LanguageFilter::from(lang),
+                    excludes: exclude,
                     format: effective_fmt,
                     out_dir,
                     image_format: image_format.to_image_format(),

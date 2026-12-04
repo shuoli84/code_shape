@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::application::ports::{AppError, LanguageFilter, RepoScannerPort};
+use crate::application::ports::{AppError, LanguageFilter, RepoScannerPort, ScanOptions};
 use crate::domain::analysis::{RepoAnalysis, ShapeViewData};
 use crate::domain::balance::evaluate_balance;
 use crate::domain::city_layout::compute_city_layout;
@@ -21,7 +21,7 @@ impl AnalyzeRepoUseCase {
     }
 
     pub fn execute(&self, repo_path: &Path) -> Result<RepoAnalysis, AppError> {
-        self.execute_with_lang(repo_path, LanguageFilter::Auto)
+        self.execute_with_options(repo_path, &ScanOptions::default())
     }
 
     pub fn execute_with_lang(
@@ -29,12 +29,26 @@ impl AnalyzeRepoUseCase {
         repo_path: &Path,
         lang: LanguageFilter,
     ) -> Result<RepoAnalysis, AppError> {
-        let mut raw = self.scanner.scan_repo_with_lang(repo_path, lang)?;
+        self.execute_with_options(
+            repo_path,
+            &ScanOptions {
+                lang,
+                excludes: Vec::new(),
+            },
+        )
+    }
+
+    pub fn execute_with_options(
+        &self,
+        repo_path: &Path,
+        options: &ScanOptions,
+    ) -> Result<RepoAnalysis, AppError> {
+        let mut raw = self.scanner.scan_repo_with_options(repo_path, options)?;
         if raw.nodes.is_empty() {
             return Err(AppError::EmptyRepo(format!(
                 "{} (lang={})",
                 repo_path.display(),
-                lang.display_name()
+                options.lang.display_name()
             )));
         }
 

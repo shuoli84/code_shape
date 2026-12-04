@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::application::analyze_repo::AnalyzeRepoUseCase;
-use crate::application::ports::{ImageFormat, LanguageFilter, MetricLens, ThemeId};
+use crate::application::ports::{ImageFormat, LanguageFilter, MetricLens, ScanOptions, ThemeId};
 use crate::application::render_diagrams::{RenderBatchRequest, RenderDiagramsUseCase};
 use crate::application::report_dto::{
     format_report_markdown, format_report_text, StructuredReportDto,
@@ -14,6 +14,7 @@ use crate::view::cli::ReportFormat;
 pub struct AnalyzeCmdInput {
     pub path: PathBuf,
     pub lang: LanguageFilter,
+    pub excludes: Vec<String>,
     pub format: ReportFormat,
     pub out_dir: Option<PathBuf>,
     pub modes: Vec<ShapeMode>,
@@ -30,8 +31,12 @@ pub fn run_analyze_cmd(
     analyzer: Arc<AnalyzeRepoUseCase>,
     renderer: Arc<RenderDiagramsUseCase>,
 ) -> Result<(), String> {
+    let options = ScanOptions {
+        lang: input.lang,
+        excludes: input.excludes,
+    };
     let analysis = analyzer
-        .execute_with_lang(&input.path, input.lang)
+        .execute_with_options(&input.path, &options)
         .map_err(|e| e.to_string())?;
     let mut dto = StructuredReportDto::from(&analysis);
 

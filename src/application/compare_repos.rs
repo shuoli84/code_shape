@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::application::analyze_repo::AnalyzeRepoUseCase;
-use crate::application::ports::{AppError, LanguageFilter};
+use crate::application::ports::{AppError, LanguageFilter, ScanOptions};
 use crate::application::report_dto::{DiffReportDto, StructuredReportDto};
 use crate::domain::analysis::RepoAnalysis;
 use crate::domain::diff::{compare_snapshots, AnalysisSnapshot};
@@ -22,7 +22,7 @@ impl CompareReposUseCase {
         before_target: &Path,
         after_target: &Path,
     ) -> Result<(DiffReportDto, Option<RepoAnalysis>), AppError> {
-        self.execute_with_lang(before_target, after_target, LanguageFilter::Auto)
+        self.execute_with_options(before_target, after_target, &ScanOptions::default())
     }
 
     pub fn execute_with_lang(
@@ -31,8 +31,24 @@ impl CompareReposUseCase {
         after_target: &Path,
         lang: LanguageFilter,
     ) -> Result<(DiffReportDto, Option<RepoAnalysis>), AppError> {
-        let (before_snapshot, _) = self.load_target(before_target, lang)?;
-        let (after_snapshot, after_analysis) = self.load_target(after_target, lang)?;
+        self.execute_with_options(
+            before_target,
+            after_target,
+            &ScanOptions {
+                lang,
+                excludes: Vec::new(),
+            },
+        )
+    }
+
+    pub fn execute_with_options(
+        &self,
+        before_target: &Path,
+        after_target: &Path,
+        options: &ScanOptions,
+    ) -> Result<(DiffReportDto, Option<RepoAnalysis>), AppError> {
+        let (before_snapshot, _) = self.load_target(before_target, options)?;
+        let (after_snapshot, after_analysis) = self.load_target(after_target, options)?;
         let diff = compare_snapshots(&before_snapshot, &after_snapshot);
         Ok((DiffReportDto::from(&diff), after_analysis))
     }
@@ -40,7 +56,7 @@ impl CompareReposUseCase {
     fn load_target(
         &self,
         target: &Path,
-        lang: LanguageFilter,
+        options: &ScanOptions,
     ) -> Result<(AnalysisSnapshot, Option<RepoAnalysis>), AppError> {
         if !target.exists() {
             return Err(AppError::InvalidPath(target.display().to_string()));
@@ -55,7 +71,7 @@ impl CompareReposUseCase {
             return Ok((AnalysisSnapshot::from(&dto), None));
         }
 
-        let analysis = self.analyzer.execute_with_lang(target, lang)?;
+        let analysis = self.analyzer.execute_with_options(target, options)?;
         let dto = StructuredReportDto::from(&analysis);
         Ok((AnalysisSnapshot::from(&dto), Some(analysis)))
     }

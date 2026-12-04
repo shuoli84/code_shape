@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::MetadataCommand;
 use ignore::WalkBuilder;
 
-use crate::application::ports::{AppError, RepoScannerPort};
+use crate::application::ports::{AppError, RepoScannerPort, ScanOptions};
 use crate::domain::repo_graph::{
     DependencyEdge, EdgeKind, GraphNode, NodeKind, NodeMetrics, NodeRole, RawScannedRepo,
 };
+use crate::infrastructure::exclude_matcher::ExcludeMatcher;
 use crate::infrastructure::syn_parser::{parse_rust_source, ParsedRustFile};
 
 pub struct CargoRepoScanner;
@@ -19,6 +20,14 @@ impl CargoRepoScanner {
     }
 
     pub fn scan_repo_optional(&self, path: &Path) -> Result<Option<RawScannedRepo>, AppError> {
+        self.scan_repo_optional_with_excludes(path, &ExcludeMatcher::default())
+    }
+
+    pub fn scan_repo_optional_with_excludes(
+        &self,
+        path: &Path,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Option<RawScannedRepo>, AppError> {
         let repo_root = resolve_repo_root(path)?;
         let repo_name = repo_root
             .file_name()
@@ -28,7 +37,7 @@ impl CargoRepoScanner {
 
         let crates = discover_crates(&repo_root, &repo_name);
         let crate_ident_set: HashSet<String> = crates.iter().map(|c| c.ident.clone()).collect();
-        let (units, external_tests) = scan_all_crates(&repo_root, &crates);
+        let (units, external_tests) = scan_all_crates(&repo_root, &crates, excludes);
         if units.is_empty() {
             return Ok(None);
         }
@@ -99,6 +108,16 @@ impl RepoScannerPort for CargoRepoScanner {
         self.scan_repo_optional(path)?
             .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=Rust)", path.display())))
     }
+
+    fn scan_repo_with_options(
+        &self,
+        path: &Path,
+        options: &ScanOptions,
+    ) -> Result<RawScannedRepo, AppError> {
+        let excludes = ExcludeMatcher::new(&options.excludes);
+        self.scan_repo_optional_with_excludes(path, &excludes)?
+            .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=Rust)", path.display())))
+    }
 }
 
 fn resolve_repo_root(path: &Path) -> Result<PathBuf, AppError> {
@@ -117,12 +136,20 @@ fn resolve_repo_root(path: &Path) -> Result<PathBuf, AppError> {
 fn scan_all_crates(
     repo_root: &Path,
     crates: &[DiscoveredCrate],
+    excludes: &ExcludeMatcher,
 ) -> (Vec<ScannedFileUnit>, Vec<ExternalTestUnit>) {
     let mut units = Vec::new();
     let mut external_tests = Vec::new();
 
     for krate in crates {
-        scan_single_crate(repo_root, krate, crates, &mut units, &mut external_tests);
+        scan_single_crate(
+            repo_root,
+            krate,
+            crates,
+            excludes,
+            &mut units,
+            &mut external_tests,
+        );
     }
 
     (units, external_tests)
@@ -132,10 +159,11 @@ fn scan_single_crate(
     repo_root: &Path,
     krate: &DiscoveredCrate,
     all_crates: &[DiscoveredCrate],
+    excludes: &ExcludeMatcher,
     units: &mut Vec<ScannedFileUnit>,
     external_tests: &mut Vec<ExternalTestUnit>,
 ) {
-    let rs_files = collect_rs_files(&krate.root_dir, all_crates);
+    let rs_files = collect_rs_files(repo_root, &krate.root_dir, all_crates, excludes);
     let has_lib = rs_files
         .iter()
         .any(|p| p.strip_prefix(&krate.root_dir).ok() == Some(Path::new("src/lib.rs")));
@@ -266,7 +294,7 @@ fn derive_parent_module_prefix(crate_ident: &str, rel_to_crate: &Path) -> Option
         }
     }
     if parts.is_empty() {
-        Some(crate_ident.to_string())
+        None
     } else {
         Some(format!("{crate_ident}::{}", parts.join("::")))
     }
@@ -398,23 +426,14 @@ fn credit_external_tests(
             }
         }
 
-        if targets.is_empty() {
-            let prefix = format!("{}::", ext.crate_ident);
-            targets = nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.id == ext.crate_ident || n.id.starts_with(&prefix))
-                .map(|(idx, _)| idx)
-                .collect();
-        }
-
         if !targets.is_empty() {
             let count = targets.len();
-            let lines_each = (ext.parsed.test_lines / count).max(1);
+            let lines_each = ext.parsed.test_lines / count;
+            let lines_rem = ext.parsed.test_lines % count;
             let fns_each = ext.parsed.test_fn_count / count;
             let fns_rem = ext.parsed.test_fn_count % count;
             for (pos, idx) in targets.into_iter().enumerate() {
-                nodes[idx].metrics.test_lines += lines_each;
+                nodes[idx].metrics.test_lines += lines_each + usize::from(pos < lines_rem);
                 nodes[idx].metrics.test_fn_count += fns_each + usize::from(pos < fns_rem);
             }
         }
@@ -536,17 +555,30 @@ fn discover_crates(repo_root: &Path, fallback_name: &str) -> Vec<DiscoveredCrate
     }]
 }
 
-fn collect_rs_files(crate_root: &Path, all_crates: &[DiscoveredCrate]) -> Vec<PathBuf> {
+fn collect_rs_files(
+    repo_root: &Path,
+    crate_root: &Path,
+    all_crates: &[DiscoveredCrate],
+    excludes: &ExcludeMatcher,
+) -> Vec<PathBuf> {
     let nested_roots: Vec<PathBuf> = all_crates
         .iter()
         .filter(|c| c.root_dir != crate_root && c.root_dir.starts_with(crate_root))
         .map(|c| c.root_dir.clone())
         .collect();
+    let root_owned = repo_root.to_path_buf();
+    let excludes_owned = excludes.clone();
 
     let mut files = Vec::new();
     for entry in WalkBuilder::new(crate_root)
         .hidden(true)
         .git_ignore(true)
+        .filter_entry(move |e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            !excludes_owned.is_excluded(&root_owned, e.path())
+        })
         .build()
         .flatten()
     {

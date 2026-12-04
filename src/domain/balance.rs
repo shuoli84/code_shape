@@ -521,33 +521,107 @@ fn score_test_dimension(
         .iter()
         .filter(|g| g.code_lines >= 40 && g.name != "entry")
         .collect();
-    let tested_groups = active_groups.iter().filter(|g| g.test_lines > 0).count();
+
+    let mut group_coverage_sum = 0.0;
+    for group in &active_groups {
+        let (group_test_ratio, tested_loc_ratio) = compute_group_test_coverage(nodes, group);
+        let density = (group_test_ratio / 0.12).min(1.0);
+        group_coverage_sum += 0.5 * density + 0.5 * tested_loc_ratio;
+        record_group_test_finding(nodes, group, group_test_ratio, tested_loc_ratio, findings);
+    }
+
     let group_coverage_balance = if active_groups.is_empty() {
         1.0
     } else {
-        tested_groups as f64 / active_groups.len() as f64
+        group_coverage_sum / active_groups.len() as f64
     };
-
-    for group in &active_groups {
-        if group.test_lines == 0 && group.code_lines >= 80 {
-            let target = nodes
-                .iter()
-                .filter(|n| n.group_name == group.name)
-                .max_by_key(|n| n.metrics.code_lines)
-                .map(|n| n.id.clone());
-            findings.push(ImbalanceFinding {
-                kind: ImbalanceKind::UntestedModule,
-                severity: Severity::Warning,
-                target_node_id: target,
-                title: format!("测试盲区模块组：{}", group.name),
-                detail: format!("包含 {} 行生产代码但未检测到单元或集成测试", group.code_lines),
-            });
-        }
-    }
 
     let ratio_component = (overall_test_ratio / 0.18).min(1.0) * 55.0;
     let spread_component = group_coverage_balance * 45.0;
     (ratio_component + spread_component).clamp(0.0, 100.0)
+}
+
+fn compute_group_test_coverage(nodes: &[GraphNode], group: &GroupSummary) -> (f64, f64) {
+    let denom = group.code_lines + group.test_lines;
+    let group_test_ratio = if denom == 0 {
+        0.0
+    } else {
+        group.test_lines as f64 / denom as f64
+    };
+
+    let mut non_wiring_loc = 0usize;
+    let mut tested_loc = 0usize;
+    for n in nodes
+        .iter()
+        .filter(|n| n.group_name == group.name && n.role != NodeRole::Wiring)
+    {
+        non_wiring_loc += n.metrics.code_lines;
+        if n.metrics.test_lines > 0 {
+            tested_loc += n.metrics.code_lines;
+        }
+    }
+    let tested_loc_ratio = if non_wiring_loc == 0 {
+        usize::from(group.test_lines > 0) as f64
+    } else {
+        tested_loc as f64 / non_wiring_loc as f64
+    };
+    (group_test_ratio, tested_loc_ratio)
+}
+
+fn record_group_test_finding(
+    nodes: &[GraphNode],
+    group: &GroupSummary,
+    group_test_ratio: f64,
+    tested_loc_ratio: f64,
+    findings: &mut Vec<ImbalanceFinding>,
+) {
+    let target = nodes
+        .iter()
+        .filter(|n| n.group_name == group.name && n.metrics.test_lines == 0)
+        .max_by_key(|n| n.metrics.code_lines)
+        .or_else(|| {
+            nodes
+                .iter()
+                .filter(|n| n.group_name == group.name)
+                .max_by_key(|n| n.metrics.code_lines)
+        })
+        .map(|n| n.id.clone());
+
+    if group.test_lines == 0 && group.code_lines >= 80 {
+        findings.push(ImbalanceFinding {
+            kind: ImbalanceKind::UntestedModule,
+            severity: if group.code_lines >= 500 {
+                Severity::Critical
+            } else {
+                Severity::Warning
+            },
+            target_node_id: target,
+            title: format!("测试盲区模块组：{}", group.name),
+            detail: format!("包含 {} 行生产代码但未检测到单元或集成测试", group.code_lines),
+        });
+    } else if group.code_lines >= 300 && group_test_ratio < 0.04 && tested_loc_ratio < 0.25 {
+        let severity = if group.code_lines >= 2000
+            && group_test_ratio < 0.025
+            && tested_loc_ratio < 0.20
+        {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        };
+        findings.push(ImbalanceFinding {
+            kind: ImbalanceKind::UntestedModule,
+            severity,
+            target_node_id: target,
+            title: format!("测试覆盖严重不足：{}", group.name),
+            detail: format!(
+                "包含 {} 行生产代码但仅关联 {} 行测试（测试占比 {:.1}%，被测代码覆盖面 {:.1}%）",
+                group.code_lines,
+                group.test_lines,
+                group_test_ratio * 100.0,
+                tested_loc_ratio * 100.0
+            ),
+        });
+    }
 }
 
 pub fn gini_coefficient(values: &[f64]) -> f64 {
@@ -796,5 +870,32 @@ mod tests {
             after_unstable > after_pair,
             "{after_pair} -> {after_unstable}"
         );
+    }
+
+    #[test]
+    fn sparse_test_coverage_in_large_group_scores_low_and_emits_finding() {
+        let mut nodes = Vec::new();
+        for i in 0..20 {
+            let mut n = node_with_path(&format!("m_{i}"), "modules", &format!("src/modules/m_{i}.cpp"));
+            n.metrics.in_cycle = false;
+            n.metrics.code_lines = 500;
+            n.metrics.test_lines = if i == 0 { 80 } else { 0 };
+            nodes.push(n);
+        }
+        let groups = vec![GroupSummary {
+            name: "modules".to_string(),
+            node_count: 20,
+            code_lines: 10_000,
+            test_lines: 80,
+            pub_items: 40,
+            unsafe_count: 0,
+            cycle_nodes: 0,
+        }];
+        let mut findings = Vec::new();
+        let score = score_test_dimension(&nodes, &groups, 10_000, 80, &mut findings);
+        assert!(score < 15.0, "expected low test score for 0.8% coverage, got {score}");
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == ImbalanceKind::UntestedModule && f.severity == Severity::Critical));
     }
 }

@@ -6,7 +6,9 @@ use tempfile::TempDir;
 
 use code_shape::application::analyze_repo::AnalyzeRepoUseCase;
 use code_shape::application::compare_repos::CompareReposUseCase;
-use code_shape::application::ports::{ImageFormat, LanguageFilter, MetricLens, ThemeId};
+use code_shape::application::ports::{
+    ImageFormat, LanguageFilter, MetricLens, ScanOptions, ThemeId,
+};
 use code_shape::application::render_diagrams::{RenderBatchRequest, RenderDiagramsUseCase};
 use code_shape::application::report_dto::StructuredReportDto;
 use code_shape::domain::balance::ImbalanceKind;
@@ -369,4 +371,119 @@ fn hybrid_rust_and_cpp_repo_merges_by_default_and_supports_lang_filtering() {
         .nodes
         .iter()
         .all(|n| n.relative_path.ends_with(".cpp") || n.relative_path.ends_with(".hpp")));
+}
+
+#[test]
+fn exclude_options_skip_vendored_third_party_directories_in_cpp_and_rust() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write_file(root, "CMakeLists.txt", "project(app_with_vendor)\n");
+    write_file(
+        root,
+        "src/core/engine.hpp",
+        "#pragma once\nint run_engine(int x);\n",
+    );
+    write_file(
+        root,
+        "src/core/engine.cpp",
+        "#include \"core/engine.hpp\"\nint run_engine(int x) { return x + 1; }\n",
+    );
+    write_file(
+        root,
+        "src/include/rapidjson/document.h",
+        "#pragma once\nint huge_vendor_fn(int x) { return x; }\n",
+    );
+    write_file(
+        root,
+        "src/include/tomlplusplus/toml.hpp",
+        "#pragma once\nint huge_toml_fn(int x) { return x; }\n",
+    );
+    write_file(
+        root,
+        "src/proto/msg.pb.cc",
+        "int generated_proto() { return 0; }\n",
+    );
+
+    let analyzer = AnalyzeRepoUseCase::new(Arc::new(MultiLangRepoScanner::new()));
+    let full = analyzer.execute(root).expect("scan full");
+    assert_eq!(full.raw.nodes.len(), 5);
+
+    let filtered = analyzer
+        .execute_with_options(
+            root,
+            &ScanOptions {
+                lang: LanguageFilter::Auto,
+                excludes: vec![
+                    "src/include/rapidjson".to_string(),
+                    "tomlplusplus".to_string(),
+                    "*.pb.cc".to_string(),
+                ],
+            },
+        )
+        .expect("scan filtered");
+
+    assert_eq!(filtered.raw.nodes.len(), 2);
+    assert!(filtered
+        .raw
+        .nodes
+        .iter()
+        .all(|n| n.relative_path.starts_with("src/core/")));
+}
+
+#[test]
+fn unmatched_cpp_test_scripts_do_not_broadcast_fake_test_lines_to_untested_modules() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write_file(root, "CMakeLists.txt", "project(sparse_tests)\n");
+    write_file(
+        root,
+        "src/tested/calc.hpp",
+        "#pragma once\nint calc(int x);\n",
+    );
+    write_file(
+        root,
+        "src/tested/calc.cpp",
+        "#include \"tested/calc.hpp\"\nint calc(int x) { return x * 2; }\n",
+    );
+
+    let mut untested_body = String::from("int big_untested(int x) {\n");
+    for i in 0..90 {
+        untested_body.push_str(&format!("    x += {i};\n"));
+    }
+    untested_body.push_str("    return x;\n}\n");
+    write_file(root, "src/untested/big.cpp", &untested_body);
+
+    // Matches `tested/calc`
+    write_file(
+        root,
+        "src/tests/calc_test.cpp",
+        "#include \"tested/calc.hpp\"\nTEST(Calc, Works) { (void)calc(2); }\n",
+    );
+    // External SDK test script that does NOT include any local repo header
+    write_file(
+        root,
+        "src/tests/sdk_ping_test.cpp",
+        "#include <iostream>\nTEST(Sdk, Ping) { std::cout << 1; }\n",
+    );
+
+    let analyzer = AnalyzeRepoUseCase::new(Arc::new(MultiLangRepoScanner::new()));
+    let report = analyzer.execute(root).expect("scan sparse_tests");
+
+    let big_node = report
+        .raw
+        .nodes
+        .iter()
+        .find(|n| n.relative_path == "src/untested/big.cpp")
+        .expect("big.cpp exists");
+    assert_eq!(
+        big_node.metrics.test_lines, 0,
+        "unmatched SDK test must not fabricate test lines on unrelated production files"
+    );
+    assert!(report
+        .balance
+        .findings
+        .iter()
+        .any(|f| f.kind == ImbalanceKind::UntestedModule && f.title.contains("untested")));
 }

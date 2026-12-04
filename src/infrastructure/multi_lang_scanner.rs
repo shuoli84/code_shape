@@ -1,10 +1,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use crate::application::ports::{AppError, LanguageFilter, RepoScannerPort};
+use crate::application::ports::{AppError, LanguageFilter, RepoScannerPort, ScanOptions};
 use crate::domain::repo_graph::RawScannedRepo;
 use crate::infrastructure::cargo_scanner::CargoRepoScanner;
 use crate::infrastructure::cpp_scanner::CppRepoScanner;
+use crate::infrastructure::exclude_matcher::ExcludeMatcher;
 
 pub struct MultiLangRepoScanner {
     rust_scanner: CargoRepoScanner,
@@ -28,7 +29,7 @@ impl Default for MultiLangRepoScanner {
 
 impl RepoScannerPort for MultiLangRepoScanner {
     fn scan_repo(&self, path: &Path) -> Result<RawScannedRepo, AppError> {
-        self.scan_repo_with_lang(path, LanguageFilter::Auto)
+        self.scan_repo_with_options(path, &ScanOptions::default())
     }
 
     fn scan_repo_with_lang(
@@ -36,12 +37,37 @@ impl RepoScannerPort for MultiLangRepoScanner {
         path: &Path,
         lang: LanguageFilter,
     ) -> Result<RawScannedRepo, AppError> {
-        match lang {
-            LanguageFilter::Rust => self.rust_scanner.scan_repo(path),
-            LanguageFilter::Cpp => self.cpp_scanner.scan_repo(path),
+        self.scan_repo_with_options(
+            path,
+            &ScanOptions {
+                lang,
+                excludes: Vec::new(),
+            },
+        )
+    }
+
+    fn scan_repo_with_options(
+        &self,
+        path: &Path,
+        options: &ScanOptions,
+    ) -> Result<RawScannedRepo, AppError> {
+        let excludes = ExcludeMatcher::new(&options.excludes);
+        match options.lang {
+            LanguageFilter::Rust => self
+                .rust_scanner
+                .scan_repo_optional_with_excludes(path, &excludes)?
+                .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=Rust)", path.display()))),
+            LanguageFilter::Cpp => self
+                .cpp_scanner
+                .scan_repo_optional_with_excludes(path, &excludes)?
+                .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=C++)", path.display()))),
             LanguageFilter::Auto => {
-                let rust_opt = self.rust_scanner.scan_repo_optional(path)?;
-                let cpp_opt = self.cpp_scanner.scan_repo_optional(path)?;
+                let rust_opt = self
+                    .rust_scanner
+                    .scan_repo_optional_with_excludes(path, &excludes)?;
+                let cpp_opt = self
+                    .cpp_scanner
+                    .scan_repo_optional_with_excludes(path, &excludes)?;
                 match (rust_opt, cpp_opt) {
                     (Some(rust_repo), None) => Ok(rust_repo),
                     (None, Some(cpp_repo)) => Ok(cpp_repo),
@@ -49,7 +75,7 @@ impl RepoScannerPort for MultiLangRepoScanner {
                     (None, None) => Err(AppError::EmptyRepo(format!(
                         "{} (lang={})",
                         path.display(),
-                        lang.display_name()
+                        options.lang.display_name()
                     ))),
                 }
             }

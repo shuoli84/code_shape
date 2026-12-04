@@ -4,14 +4,15 @@ use std::path::{Component, Path, PathBuf};
 
 use ignore::WalkBuilder;
 
-use crate::application::ports::{AppError, RepoScannerPort};
+use crate::application::ports::{AppError, RepoScannerPort, ScanOptions};
 use crate::domain::repo_graph::{
     DependencyEdge, EdgeKind, GraphNode, NodeKind, NodeMetrics, NodeRole, RawScannedRepo,
 };
 use crate::infrastructure::cpp_parser::{parse_cpp_source, CppInclude, ParsedCppFile};
 use crate::infrastructure::cpp_project::{
-    discover_cpp_packages, is_ignored_cpp_dir_name, DiscoveredCppPackage,
+    discover_cpp_packages_with_excludes, is_ignored_cpp_dir_name, DiscoveredCppPackage,
 };
+use crate::infrastructure::exclude_matcher::ExcludeMatcher;
 
 pub struct CppRepoScanner;
 
@@ -21,6 +22,14 @@ impl CppRepoScanner {
     }
 
     pub fn scan_repo_optional(&self, path: &Path) -> Result<Option<RawScannedRepo>, AppError> {
+        self.scan_repo_optional_with_excludes(path, &ExcludeMatcher::default())
+    }
+
+    pub fn scan_repo_optional_with_excludes(
+        &self,
+        path: &Path,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Option<RawScannedRepo>, AppError> {
         let repo_root = resolve_repo_root(path)?;
         let repo_name = repo_root
             .file_name()
@@ -28,8 +37,8 @@ impl CppRepoScanner {
             .unwrap_or("cpp_repo")
             .to_string();
 
-        let packages = discover_cpp_packages(&repo_root, &repo_name);
-        let (mut units, external_tests) = scan_all_packages(&repo_root, &packages);
+        let packages = discover_cpp_packages_with_excludes(&repo_root, &repo_name, excludes);
+        let (mut units, external_tests) = scan_all_packages(&repo_root, &packages, excludes);
         if units.is_empty() {
             return Ok(None);
         }
@@ -77,6 +86,16 @@ impl RepoScannerPort for CppRepoScanner {
         self.scan_repo_optional(path)?
             .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=C++)", path.display())))
     }
+
+    fn scan_repo_with_options(
+        &self,
+        path: &Path,
+        options: &ScanOptions,
+    ) -> Result<RawScannedRepo, AppError> {
+        let excludes = ExcludeMatcher::new(&options.excludes);
+        self.scan_repo_optional_with_excludes(path, &excludes)?
+            .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=C++)", path.display())))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -120,12 +139,20 @@ fn resolve_repo_root(path: &Path) -> Result<PathBuf, AppError> {
 fn scan_all_packages(
     repo_root: &Path,
     packages: &[DiscoveredCppPackage],
+    excludes: &ExcludeMatcher,
 ) -> (Vec<ScannedCppUnit>, Vec<ExternalCppTestUnit>) {
     let mut units = Vec::new();
     let mut external_tests = Vec::new();
 
     for pkg in packages {
-        scan_single_package(repo_root, pkg, packages, &mut units, &mut external_tests);
+        scan_single_package(
+            repo_root,
+            pkg,
+            packages,
+            excludes,
+            &mut units,
+            &mut external_tests,
+        );
     }
     (units, external_tests)
 }
@@ -134,10 +161,11 @@ fn scan_single_package(
     repo_root: &Path,
     pkg: &DiscoveredCppPackage,
     all_packages: &[DiscoveredCppPackage],
+    excludes: &ExcludeMatcher,
     units: &mut Vec<ScannedCppUnit>,
     external_tests: &mut Vec<ExternalCppTestUnit>,
 ) {
-    let files = collect_cpp_files(&pkg.root_dir, all_packages);
+    let files = collect_cpp_files(repo_root, &pkg.root_dir, all_packages, excludes);
     for file_path in files {
         let Ok(rel_to_pkg) = file_path.strip_prefix(&pkg.root_dir) else {
             continue;
@@ -169,20 +197,30 @@ fn scan_single_package(
     }
 }
 
-fn collect_cpp_files(pkg_root: &Path, all_packages: &[DiscoveredCppPackage]) -> Vec<PathBuf> {
+fn collect_cpp_files(
+    repo_root: &Path,
+    pkg_root: &Path,
+    all_packages: &[DiscoveredCppPackage],
+    excludes: &ExcludeMatcher,
+) -> Vec<PathBuf> {
     let nested_roots: Vec<PathBuf> = all_packages
         .iter()
         .filter(|p| p.root_dir != pkg_root && p.root_dir.starts_with(pkg_root))
         .map(|p| p.root_dir.clone())
         .collect();
+    let root_owned = repo_root.to_path_buf();
+    let excludes_owned = excludes.clone();
 
     let mut files = Vec::new();
     for entry in WalkBuilder::new(pkg_root)
         .hidden(true)
         .git_ignore(true)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             if e.depth() == 0 {
                 return true;
+            }
+            if excludes_owned.is_excluded(&root_owned, e.path()) {
+                return false;
             }
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 let name = e.file_name().to_string_lossy();
@@ -754,7 +792,7 @@ fn credit_cpp_external_tests(
             }
         }
 
-        // Priority 3: parent module prefix
+        // Priority 3: parent module prefix (only when test lives under a concrete submodule)
         if targets.is_empty() {
             if let Some(prefix) = &ext.parent_module_prefix {
                 let scoped = format!("{prefix}::");
@@ -767,24 +805,16 @@ fn credit_cpp_external_tests(
             }
         }
 
-        // Priority 4: package-wide fallback
-        if targets.is_empty() {
-            let prefix = format!("{}::", ext.pkg_ident);
-            targets = nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.id.starts_with(&prefix))
-                .map(|(idx, _)| idx)
-                .collect();
-        }
-
+        // Do not broadcast unmatched test files across the entire package;
+        // distribute matched test lines conservatively so total_test_lines never inflates.
         if !targets.is_empty() {
             let count = targets.len();
-            let lines_each = (ext.parsed.test_lines / count).max(1);
+            let lines_each = ext.parsed.test_lines / count;
+            let lines_rem = ext.parsed.test_lines % count;
             let fns_each = ext.parsed.test_fn_count / count;
             let fns_rem = ext.parsed.test_fn_count % count;
             for (pos, idx) in targets.into_iter().enumerate() {
-                nodes[idx].metrics.test_lines += lines_each;
+                nodes[idx].metrics.test_lines += lines_each + usize::from(pos < lines_rem);
                 nodes[idx].metrics.test_fn_count += fns_each + usize::from(pos < fns_rem);
             }
         }

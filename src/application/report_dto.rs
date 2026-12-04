@@ -479,7 +479,11 @@ pub fn format_report_text(r: &StructuredReportDto) -> String {
     ));
     out.push_str(&format!("  2. 耦合均衡 : {:.1}\n", r.scores.coupling));
     out.push_str(&format!("  3. 复杂均衡 : {:.1}\n", r.scores.complexity));
-    out.push_str(&format!("  4. 测试均衡 : {:.1}\n", r.scores.test));
+    let (test_pct, tested_files) = summarize_report_test_coverage(r);
+    out.push_str(&format!(
+        "  4. 测试均衡 : {:.1} (测试占比 {:.1}%，已关联测试文件 {}/{})\n",
+        r.scores.test, test_pct, tested_files, r.summary.prod_file_count
+    ));
     out.push_str(&format!(
         "2D 形态指标  : 核心重心偏心率 {:.1}% ({} 组弦) | 街区 {} 个 | 晶格饱满度 {:.0}% ({} 组凸包)\n",
         r.shape_metrics.tower_eccentricity * 100.0,
@@ -558,7 +562,11 @@ pub fn format_report_markdown(r: &StructuredReportDto) -> String {
         r.scores.coupling, r.summary.cycle_count, r.summary.mutual_group_pair_count
     ));
     md.push_str(&format!("| 内部复杂 | {:.1} | 超长函数 / 分支复杂度 / 非安全操作 |\n", r.scores.complexity));
-    md.push_str(&format!("| 测试覆盖 | {:.1} | 测试代码 {} 行 |\n", r.scores.test, r.summary.total_test_lines));
+    let (test_pct, tested_files) = summarize_report_test_coverage(r);
+    md.push_str(&format!(
+        "| 测试覆盖 | {:.1} | 测试代码 {} 行（占比 {:.1}%），已关联测试文件 {}/{} |\n",
+        r.scores.test, r.summary.total_test_lines, test_pct, tested_files, r.summary.prod_file_count
+    ));
     md.push_str(&format!(
         "| 2D 形态指标 | 偏心率 {:.1}% / 饱满度 {:.0}% | 街区 {} 个，分组凸包 {} 个 |\n\n",
         r.shape_metrics.tower_eccentricity * 100.0,
@@ -772,6 +780,17 @@ fn format_role(role: NodeRole) -> &'static str {
         NodeRole::FatEndpoint => "fat_endpoint",
         NodeRole::EndpointCluster => "endpoint_cluster",
     }
+}
+
+fn summarize_report_test_coverage(r: &StructuredReportDto) -> (f64, usize) {
+    let denom = r.summary.total_code_lines + r.summary.total_test_lines;
+    let pct = if denom == 0 {
+        0.0
+    } else {
+        r.summary.total_test_lines as f64 * 100.0 / denom as f64
+    };
+    let tested_files = r.nodes.iter().filter(|n| n.test_lines > 0).count();
+    (pct, tested_files)
 }
 
 fn round1(v: f64) -> f64 {

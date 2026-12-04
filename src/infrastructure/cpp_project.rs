@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
 
+use crate::infrastructure::exclude_matcher::ExcludeMatcher;
+
 #[derive(Debug, Clone)]
 pub struct DiscoveredCppPackage {
     pub name: String,
@@ -81,7 +83,15 @@ pub fn sanitize_cpp_ident(name: &str) -> String {
 }
 
 pub fn discover_cpp_packages(repo_root: &Path, fallback_name: &str) -> Vec<DiscoveredCppPackage> {
-    let (package_xmls, cmake_files) = collect_build_manifests(repo_root);
+    discover_cpp_packages_with_excludes(repo_root, fallback_name, &ExcludeMatcher::default())
+}
+
+pub fn discover_cpp_packages_with_excludes(
+    repo_root: &Path,
+    fallback_name: &str,
+    excludes: &ExcludeMatcher,
+) -> Vec<DiscoveredCppPackage> {
+    let (package_xmls, cmake_files) = collect_build_manifests(repo_root, excludes);
     let mut packages_by_dir: BTreeMap<PathBuf, DiscoveredCppPackage> = BTreeMap::new();
     let mut non_pkg_includes: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
     let mut has_root_cmake = false;
@@ -162,16 +172,24 @@ pub fn discover_cpp_packages(repo_root: &Path, fallback_name: &str) -> Vec<Disco
     packages
 }
 
-fn collect_build_manifests(repo_root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+fn collect_build_manifests(
+    repo_root: &Path,
+    excludes: &ExcludeMatcher,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut package_xmls = Vec::new();
     let mut cmake_files = Vec::new();
+    let root_owned = repo_root.to_path_buf();
+    let excludes_owned = excludes.clone();
 
     for entry in WalkBuilder::new(repo_root)
         .hidden(true)
         .git_ignore(true)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             if e.depth() == 0 {
                 return true;
+            }
+            if excludes_owned.is_excluded(&root_owned, e.path()) {
+                return false;
             }
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 let name = e.file_name().to_string_lossy();

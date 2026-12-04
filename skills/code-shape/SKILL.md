@@ -75,6 +75,7 @@ code-shape render <REPO_PATH> \
 ```
 可选参数：
 - `--lang`：`auto`（默认，自动全语言混合扫描 Rust + C++） | `rust` | `cpp`
+- `-e` / `--exclude <PATTERN>`：排除匹配的相对目录前缀、目录名或 glob（可重复传入，如 `--exclude src/include/rapidjson --exclude '*.pb.cc'`）
 - `--mode`：`all`（默认） | `tower` | `city` | `polyhedron`
 - `--lens`：`volume`（体量，默认） | `coupling`（耦合） | `complexity`（复杂度） | `test`（测试）
 - `--theme`：`slate-cyan`（默认深色） | `blueprint-indigo`（浅色蓝图） | `carbon-rust`（炭黑暖橙）

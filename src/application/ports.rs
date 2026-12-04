@@ -55,6 +55,12 @@ impl LanguageFilter {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanOptions {
+    pub lang: LanguageFilter,
+    pub excludes: Vec<String>,
+}
+
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("路径不存在或无法访问: {0}")]
@@ -78,6 +84,14 @@ pub trait RepoScannerPort: Send + Sync {
         _lang: LanguageFilter,
     ) -> Result<RawScannedRepo, AppError> {
         self.scan_repo(path)
+    }
+
+    fn scan_repo_with_options(
+        &self,
+        path: &Path,
+        options: &ScanOptions,
+    ) -> Result<RawScannedRepo, AppError> {
+        self.scan_repo_with_lang(path, options.lang)
     }
 }
 
