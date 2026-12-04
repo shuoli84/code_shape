@@ -38,12 +38,30 @@ const IGNORED_CPP_DIRS: &[&str] = &[
     "web",
 ];
 
+const TEST_MANIFEST_DIRS: &[&str] = &[
+    "test",
+    "tests",
+    "unittest",
+    "unittests",
+    "unit_tests",
+    "testing",
+    "gtest",
+    "catch2",
+    "test_support",
+    "mocks",
+];
+
 pub fn is_ignored_cpp_dir_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     IGNORED_CPP_DIRS.contains(&lower.as_str())
         || lower.starts_with("cmake-build")
         || lower.starts_with("build-")
         || lower.starts_with("build_")
+}
+
+fn is_test_manifest_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    TEST_MANIFEST_DIRS.contains(&lower.as_str())
 }
 
 pub fn sanitize_cpp_ident(name: &str) -> String {
@@ -65,7 +83,8 @@ pub fn sanitize_cpp_ident(name: &str) -> String {
 pub fn discover_cpp_packages(repo_root: &Path, fallback_name: &str) -> Vec<DiscoveredCppPackage> {
     let (package_xmls, cmake_files) = collect_build_manifests(repo_root);
     let mut packages_by_dir: BTreeMap<PathBuf, DiscoveredCppPackage> = BTreeMap::new();
-    let mut root_extra_includes: Vec<PathBuf> = Vec::new();
+    let mut non_pkg_includes: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    let mut has_root_cmake = false;
 
     for xml_path in package_xmls {
         if let Some(pkg) = parse_package_xml(&xml_path) {
@@ -78,6 +97,9 @@ pub fn discover_cpp_packages(repo_root: &Path, fallback_name: &str) -> Vec<Disco
             continue;
         };
         let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if canon_dir == repo_root {
+            has_root_cmake = true;
+        }
         let Ok(content) = fs::read_to_string(&cmake_path) else {
             continue;
         };
@@ -97,28 +119,43 @@ pub fn discover_cpp_packages(repo_root: &Path, fallback_name: &str) -> Vec<Disco
                 dep_idents: Vec::new(),
             };
             packages_by_dir.insert(canon_dir, pkg);
-        } else if canon_dir == repo_root {
-            extend_unique_paths(&mut root_extra_includes, parsed.include_dirs);
+        } else if !parsed.include_dirs.is_empty() {
+            non_pkg_includes.push((canon_dir, parsed.include_dirs));
         }
     }
 
-    if packages_by_dir.is_empty() {
-        let mut pkg = DiscoveredCppPackage {
-            name: fallback_name.to_string(),
-            ident: sanitize_cpp_ident(fallback_name),
-            root_dir: repo_root.to_path_buf(),
-            include_dirs: root_extra_includes,
-            dep_idents: Vec::new(),
-        };
-        append_default_include_dirs(&mut pkg);
-        return vec![pkg];
+    // Ensure repo_root is always covered when there is a root CMakeLists.txt (e.g. `project(${PROJECT})`)
+    // or when no sub-packages were discovered. Nested sub-packages remain isolated via `nested_roots`.
+    if packages_by_dir.is_empty()
+        || (has_root_cmake && !packages_by_dir.contains_key(repo_root))
+    {
+        packages_by_dir
+            .entry(repo_root.to_path_buf())
+            .or_insert_with(|| DiscoveredCppPackage {
+                name: fallback_name.to_string(),
+                ident: sanitize_cpp_ident(fallback_name),
+                root_dir: repo_root.to_path_buf(),
+                include_dirs: Vec::new(),
+                dep_idents: Vec::new(),
+            });
+    }
+
+    // Attach include_dirs from sub-CMakeLists.txt to their nearest enclosing package
+    let pkg_roots: Vec<PathBuf> = packages_by_dir.keys().cloned().collect();
+    for (cmake_dir, inc_dirs) in non_pkg_includes {
+        if let Some(owner_root) = pkg_roots
+            .iter()
+            .filter(|r| cmake_dir.starts_with(r))
+            .max_by_key(|r| r.components().count())
+        {
+            if let Some(owner) = packages_by_dir.get_mut(owner_root) {
+                extend_unique_paths(&mut owner.include_dirs, inc_dirs);
+            }
+        }
     }
 
     let mut packages: Vec<DiscoveredCppPackage> = packages_by_dir.into_values().collect();
     for pkg in &mut packages {
-        if pkg.root_dir == repo_root {
-            extend_unique_paths(&mut pkg.include_dirs, root_extra_includes.clone());
-        }
         append_default_include_dirs(pkg);
     }
     packages.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.root_dir.cmp(&b.root_dir)));
@@ -138,7 +175,7 @@ fn collect_build_manifests(repo_root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
             }
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 let name = e.file_name().to_string_lossy();
-                return !is_ignored_cpp_dir_name(&name);
+                return !is_ignored_cpp_dir_name(&name) && !is_test_manifest_dir_name(&name);
             }
             true
         })
@@ -477,5 +514,34 @@ add_subdirectory(src)
         assert_eq!(pkgs.len(), 1);
         assert_eq!(pkgs[0].name, "plain-cpp");
         assert_eq!(pkgs[0].ident, "plain_cpp");
+    }
+
+    #[test]
+    fn handles_variable_cmake_project_name_and_ignores_package_xml_under_tests() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = fs::canonicalize(dir.path()).expect("canon");
+        write_fixture(
+            &root,
+            "CMakeLists.txt",
+            r#"
+get_filename_component(PROJECT ${CMAKE_SOURCE_DIR} NAME)
+project(${PROJECT})
+include_directories("src")
+include_directories("src/include")
+"#,
+        );
+        write_fixture(&root, "src/include/common.hpp", "#pragma once\n");
+        write_fixture(
+            &root,
+            "src/tests/urdf_fixture/package.xml",
+            "<package><name>urdf_fixture</name></package>",
+        );
+
+        let pkgs = discover_cpp_packages(&root, "booster_motion");
+        assert_eq!(pkgs.len(), 1);
+        assert_eq!(pkgs[0].name, "booster_motion");
+        assert_eq!(pkgs[0].root_dir, root);
+        let expected_inc = fs::canonicalize(root.join("src/include")).unwrap();
+        assert!(pkgs[0].include_dirs.contains(&expected_inc));
     }
 }
