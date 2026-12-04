@@ -180,6 +180,7 @@ pub struct DependencyEdge {
 pub struct RawScannedRepo {
     pub repo_name: String,
     pub root_path: String,
+    pub languages: Vec<String>,
     pub crate_names: Vec<String>,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<DependencyEdge>,

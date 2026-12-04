@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::application::ports::{AppError, RepoScannerPort};
+use crate::application::ports::{AppError, LanguageFilter, RepoScannerPort};
 use crate::domain::analysis::{RepoAnalysis, ShapeViewData};
 use crate::domain::balance::evaluate_balance;
 use crate::domain::city_layout::compute_city_layout;
@@ -21,9 +21,21 @@ impl AnalyzeRepoUseCase {
     }
 
     pub fn execute(&self, repo_path: &Path) -> Result<RepoAnalysis, AppError> {
-        let mut raw = self.scanner.scan_repo(repo_path)?;
+        self.execute_with_lang(repo_path, LanguageFilter::Auto)
+    }
+
+    pub fn execute_with_lang(
+        &self,
+        repo_path: &Path,
+        lang: LanguageFilter,
+    ) -> Result<RepoAnalysis, AppError> {
+        let mut raw = self.scanner.scan_repo_with_lang(repo_path, lang)?;
         if raw.nodes.is_empty() {
-            return Err(AppError::EmptyRustRepo(repo_path.display().to_string()));
+            return Err(AppError::EmptyRepo(format!(
+                "{} (lang={})",
+                repo_path.display(),
+                lang.display_name()
+            )));
         }
 
         let raw_topology = analyze_topology(&mut raw.nodes, &mut raw.edges);
@@ -50,6 +62,7 @@ impl AnalyzeRepoUseCase {
         Ok(RepoAnalysis {
             repo_name: raw.repo_name,
             root_path: raw.root_path,
+            languages: raw.languages,
             crate_names: raw.crate_names,
             balance,
             folded: folded_view,
@@ -89,6 +102,7 @@ mod tests {
             Ok(RawScannedRepo {
                 repo_name: "stub".to_string(),
                 root_path: path.display().to_string(),
+                languages: vec!["rust".to_string()],
                 crate_names: vec!["stub".to_string()],
                 nodes: vec![GraphNode {
                     id: "stub::core".to_string(),

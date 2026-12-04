@@ -1,18 +1,18 @@
 ---
 name: code-shape
 description: >-
-  Analyze Rust repository structural balance, generate 2D architectural diagrams
-  (tower, city treemap, polyhedron convex hull in SVG/PNG), and detect whether
-  code changes caused structural degradation (improved / stable / degraded).
-  Use when auditing a Rust codebase, planning refactors, checking PR/edit
-  impact before and after coding, or locating god modules, fat endpoints,
-  dependency cycles, cross-group mutual couplings, complexity hotspots, or
-  untested modules.
+  Analyze Rust and C++ repository structural balance, generate 2D architectural
+  diagrams (tower, city treemap, polyhedron convex hull in SVG/PNG), and detect
+  whether code changes caused structural degradation (improved / stable /
+  degraded). Use when auditing a Rust, C++, or hybrid Rust+C++ codebase,
+  planning refactors, checking PR/edit impact before and after coding, or
+  locating god modules, fat endpoints, dependency cycles, cross-group mutual
+  couplings, complexity hotspots, unsafe clusters, or untested modules.
 ---
 
-# `code-shape` — Rust 代码结构均衡分析与防劣化检测
+# `code-shape` — Rust / C++ 代码结构均衡分析与防劣化检测
 
-使用本地 CLI `code-shape` 对 Rust 单 Crate 或 Cargo Workspace 进行静态结构剖析，输出高信息密度的结构化报告（JSON / Markdown）与三张零遮挡 2D 视图（`tower`、`city`、`polyhedron` 的 SVG/PNG），用于判断代码改动是否导致架构劣化。
+使用本地 CLI `code-shape` 对 Rust（单 Crate / Cargo Workspace）、C++（CMake / ROS `package.xml` / 通用目录）以及 Rust + C++ 混合仓库进行静态结构剖析，输出高信息密度的结构化报告（JSON / Markdown）与三张零遮挡 2D 视图（`tower`、`city`、`polyhedron` 的 SVG/PNG），用于判断代码改动是否导致架构劣化。
 
 ## 前置检查
 
@@ -44,7 +44,7 @@ code-shape --version
    ```
    - 退出码 `0`：结构改善（`improved`）或稳定（`stable`）。
    - 退出码 `2`：判定发生结构劣化（`degraded`）。
-   - 退出码 `1`：路径无效、无 `.rs` 文件或基线 JSON 解析失败。
+   - 退出码 `1`：路径无效、未发现受支持的 Rust/C++ 源文件或基线 JSON 解析失败。
 
 4. **基于报告与 2D 图进行决策与修复**：
    - 先读取 JSON 中的 `verdict`、`verdict_reasons`、`deltas`、`added_findings` 与 `node_regressions`（均包含精确 `file_path`）。
@@ -74,6 +74,7 @@ code-shape render <REPO_PATH> \
   --out-dir <OUT_DIR>
 ```
 可选参数：
+- `--lang`：`auto`（默认，自动全语言混合扫描 Rust + C++） | `rust` | `cpp`
 - `--mode`：`all`（默认） | `tower` | `city` | `polyhedron`
 - `--lens`：`volume`（体量，默认） | `coupling`（耦合） | `complexity`（复杂度） | `test`（测试）
 - `--theme`：`slate-cyan`（默认深色） | `blueprint-indigo`（浅色蓝图） | `carbon-rust`（炭黑暖橙）

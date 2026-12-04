@@ -17,6 +17,46 @@ impl CargoRepoScanner {
     pub fn new() -> Self {
         Self
     }
+
+    pub fn scan_repo_optional(&self, path: &Path) -> Result<Option<RawScannedRepo>, AppError> {
+        let repo_root = resolve_repo_root(path)?;
+        let repo_name = repo_root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("rust_repo")
+            .to_string();
+
+        let crates = discover_crates(&repo_root, &repo_name);
+        let crate_ident_set: HashSet<String> = crates.iter().map(|c| c.ident.clone()).collect();
+        let (units, external_tests) = scan_all_crates(&repo_root, &crates);
+        if units.is_empty() {
+            return Ok(None);
+        }
+
+        let node_index_by_id: HashMap<String, usize> = units
+            .iter()
+            .enumerate()
+            .map(|(idx, u)| (u.node_id.clone(), idx))
+            .collect();
+
+        let mut nodes = build_graph_nodes(&units, crates.len() > 1, &node_index_by_id);
+        credit_external_tests(
+            &external_tests,
+            &crate_ident_set,
+            &node_index_by_id,
+            &mut nodes,
+        );
+        let edges = build_dependency_edges(&units, &crates, &crate_ident_set, &node_index_by_id);
+
+        Ok(Some(RawScannedRepo {
+            repo_name,
+            root_path: repo_root.display().to_string(),
+            languages: vec!["rust".to_string()],
+            crate_names: crates.into_iter().map(|c| c.name).collect(),
+            nodes,
+            edges,
+        }))
+    }
 }
 
 impl Default for CargoRepoScanner {
@@ -56,39 +96,8 @@ struct ExternalTestUnit {
 
 impl RepoScannerPort for CargoRepoScanner {
     fn scan_repo(&self, path: &Path) -> Result<RawScannedRepo, AppError> {
-        let repo_root = resolve_repo_root(path)?;
-        let repo_name = repo_root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("rust_repo")
-            .to_string();
-
-        let crates = discover_crates(&repo_root, &repo_name);
-        let crate_ident_set: HashSet<String> = crates.iter().map(|c| c.ident.clone()).collect();
-        let (units, external_tests) = scan_all_crates(&repo_root, &crates)?;
-
-        let node_index_by_id: HashMap<String, usize> = units
-            .iter()
-            .enumerate()
-            .map(|(idx, u)| (u.node_id.clone(), idx))
-            .collect();
-
-        let mut nodes = build_graph_nodes(&units, crates.len() > 1, &node_index_by_id);
-        credit_external_tests(
-            &external_tests,
-            &crate_ident_set,
-            &node_index_by_id,
-            &mut nodes,
-        );
-        let edges = build_dependency_edges(&units, &crates, &crate_ident_set, &node_index_by_id);
-
-        Ok(RawScannedRepo {
-            repo_name,
-            root_path: repo_root.display().to_string(),
-            crate_names: crates.into_iter().map(|c| c.name).collect(),
-            nodes,
-            edges,
-        })
+        self.scan_repo_optional(path)?
+            .ok_or_else(|| AppError::EmptyRepo(format!("{} (lang=Rust)", path.display())))
     }
 }
 
@@ -108,7 +117,7 @@ fn resolve_repo_root(path: &Path) -> Result<PathBuf, AppError> {
 fn scan_all_crates(
     repo_root: &Path,
     crates: &[DiscoveredCrate],
-) -> Result<(Vec<ScannedFileUnit>, Vec<ExternalTestUnit>), AppError> {
+) -> (Vec<ScannedFileUnit>, Vec<ExternalTestUnit>) {
     let mut units = Vec::new();
     let mut external_tests = Vec::new();
 
@@ -116,10 +125,7 @@ fn scan_all_crates(
         scan_single_crate(repo_root, krate, crates, &mut units, &mut external_tests);
     }
 
-    if units.is_empty() {
-        return Err(AppError::EmptyRustRepo(repo_root.display().to_string()));
-    }
-    Ok((units, external_tests))
+    (units, external_tests)
 }
 
 fn scan_single_crate(

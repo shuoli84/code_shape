@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::application::analyze_repo::AnalyzeRepoUseCase;
 use crate::application::compare_repos::CompareReposUseCase;
-use crate::application::ports::{ImageFormat, MetricLens, ThemeId};
+use crate::application::ports::{ImageFormat, LanguageFilter, MetricLens, ThemeId};
 use crate::application::render_diagrams::RenderDiagramsUseCase;
 use crate::domain::repo_graph::ShapeMode;
 
@@ -23,7 +23,7 @@ pub enum CliOutcome {
 #[command(
     name = "code-shape",
     version,
-    about = "面向 AI 与工程团队的 Rust 仓库 2D 结构均衡分析与改动劣化检测 CLI"
+    about = "面向 AI 与工程团队的 Rust / C++ 仓库 2D 结构均衡分析与改动劣化检测 CLI"
 )]
 pub struct CliArgs {
     #[command(subcommand)]
@@ -32,10 +32,13 @@ pub struct CliArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum CliCommand {
-    /// 分析 Rust 仓库结构均衡性，输出结构化报告（并可选一并输出 2D SVG/PNG 图件）
+    /// 分析 Rust / C++ 仓库结构均衡性，输出结构化报告（并可选一并输出 2D SVG/PNG 图件）
     Analyze {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// 目标扫描语言（auto=自动全语言混合扫描 | rust | cpp）
+        #[arg(long, value_enum, default_value_t = CliLang::Auto)]
+        lang: CliLang,
         /// 终端输出格式（text | json | markdown）
         #[arg(short, long, value_enum, default_value_t = ReportFormat::Text)]
         format: ReportFormat,
@@ -67,10 +70,13 @@ pub enum CliCommand {
         #[arg(long, default_value_t = 1)]
         scale: u8,
     },
-    /// 仅渲染并输出 Rust 仓库的 2D 矢量图（SVG）与位图（PNG）
+    /// 仅渲染并输出 Rust / C++ 仓库的 2D 矢量图（SVG）与位图（PNG）
     Render {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// 目标扫描语言（auto=自动全语言混合扫描 | rust | cpp）
+        #[arg(long, value_enum, default_value_t = CliLang::Auto)]
+        lang: CliLang,
         /// 输出目录
         #[arg(short, long, default_value = ".code-shape")]
         out_dir: PathBuf,
@@ -103,6 +109,9 @@ pub enum CliCommand {
         /// 改动后路径：目标 report.json 或当前仓库目录（默认当前目录）
         #[arg(default_value = ".")]
         after: PathBuf,
+        /// 目标扫描语言（auto=自动全语言混合扫描 | rust | cpp）
+        #[arg(long, value_enum, default_value_t = CliLang::Auto)]
+        lang: CliLang,
         /// 终端输出格式（text | json | markdown）
         #[arg(short, long, value_enum, default_value_t = ReportFormat::Text)]
         format: ReportFormat,
@@ -119,6 +128,23 @@ pub enum CliCommand {
         #[arg(long)]
         fail_on_degraded: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliLang {
+    Auto,
+    Rust,
+    Cpp,
+}
+
+impl From<CliLang> for LanguageFilter {
+    fn from(v: CliLang) -> Self {
+        match v {
+            CliLang::Auto => LanguageFilter::Auto,
+            CliLang::Rust => LanguageFilter::Rust,
+            CliLang::Cpp => LanguageFilter::Cpp,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -228,6 +254,7 @@ pub fn dispatch_cli(
     match args.command {
         CliCommand::Analyze {
             path,
+            lang,
             format,
             json,
             out_dir,
@@ -243,6 +270,7 @@ pub fn dispatch_cli(
             analyze_cmd::run_analyze_cmd(
                 analyze_cmd::AnalyzeCmdInput {
                     path,
+                    lang: LanguageFilter::from(lang),
                     format: effective_fmt,
                     out_dir,
                     modes: mode.to_modes(),
@@ -260,6 +288,7 @@ pub fn dispatch_cli(
         }
         CliCommand::Render {
             path,
+            lang,
             out_dir,
             mode,
             format,
@@ -272,6 +301,7 @@ pub fn dispatch_cli(
             render_cmd::run_render_cmd(
                 render_cmd::RenderCmdInput {
                     path,
+                    lang: LanguageFilter::from(lang),
                     out_dir,
                     modes: mode.to_modes(),
                     format: ImageFormat::from(format),
@@ -289,6 +319,7 @@ pub fn dispatch_cli(
         CliCommand::Compare {
             before,
             after,
+            lang,
             format,
             json,
             out_dir,
@@ -300,6 +331,7 @@ pub fn dispatch_cli(
                 compare_cmd::CompareCmdInput {
                     before,
                     after,
+                    lang: LanguageFilter::from(lang),
                     format: effective_fmt,
                     out_dir,
                     image_format: image_format.to_image_format(),

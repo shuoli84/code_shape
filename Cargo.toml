@@ -2,7 +2,7 @@
 name = "code_shape"
 version = "0.1.0"
 edition = "2021"
-description = "AI-ready CLI for Rust repository 2D structural balance visualization and degradation detection"
+description = "AI-ready CLI for Rust & C++ repository 2D structural balance visualization and degradation detection"
 
 [[bin]]
 name = "code-shape"
@@ -18,6 +18,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 syn = { version = "2.0", features = ["full", "visit", "extra-traits"] }
 thiserror = "1.0"
+tree-sitter = "0.25"
+tree-sitter-cpp = "0.23.4"
 
 [dev-dependencies]
 tempfile = "3.12"

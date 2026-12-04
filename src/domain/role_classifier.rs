@@ -108,8 +108,18 @@ fn is_wiring_node(node: &GraphNode) -> bool {
         return true;
     }
     let file_name = node.relative_path.rsplit('/').next().unwrap_or("");
-    matches!(file_name, "mod.rs" | "lib.rs" | "main.rs" | "router.rs")
-        && node.metrics.code_lines <= 60
+    matches!(
+        file_name,
+        "mod.rs"
+            | "lib.rs"
+            | "main.rs"
+            | "router.rs"
+            | "main.cpp"
+            | "main.cc"
+            | "main.cxx"
+            | "main.c"
+            | "dllmain.cpp"
+    ) && node.metrics.code_lines <= 60
         && node.metrics.fn_count <= 2
 }
 
@@ -192,6 +202,9 @@ fn create_endpoint_cluster(
     let dir_leaf = dir.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(crate_name);
     let mod_prefix = dir
         .strip_prefix("src/")
+        .or_else(|| dir.strip_prefix("include/"))
+        .or_else(|| dir.strip_prefix("inc/"))
+        .or_else(|| dir.strip_prefix("lib/"))
         .unwrap_or(dir)
         .replace('/', "::");
     let crate_ident = crate_name.replace('-', "_");

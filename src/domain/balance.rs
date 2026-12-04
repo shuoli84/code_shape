@@ -371,7 +371,11 @@ fn is_intra_module_cycle(
             .rsplit_once('/')
             .map(|(d, _)| d)
             .unwrap_or("");
-        let is_nested_mod_dir = !dir.is_empty() && dir != "src" && !dir.ends_with("/src");
+        let is_nested_mod_dir = !dir.is_empty()
+            && dir != "src"
+            && !dir.ends_with("/src")
+            && dir != "include"
+            && !dir.ends_with("/include");
         if !is_nested_mod_dir {
             return false;
         }
@@ -491,9 +495,9 @@ fn record_complexity_findings(node: &GraphNode, findings: &mut Vec<ImbalanceFind
             kind: ImbalanceKind::UnsafeCluster,
             severity: Severity::Warning,
             target_node_id: Some(node.id.clone()),
-            title: format!("unsafe 集中区：{}", node.qualified_name),
+            title: format!("unsafe / 非安全底层操作集中区：{}", node.qualified_name),
             detail: format!(
-                "包含 {} 处 unsafe 块或签名，建议确认隔离边界",
+                "包含 {} 处非安全底层操作（unsafe / 强制转换 / 裸内存管理 / 内联汇编），建议收敛隔离边界",
                 node.metrics.unsafe_count
             ),
         });

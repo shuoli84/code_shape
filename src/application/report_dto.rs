@@ -113,6 +113,8 @@ pub struct StructuredReportDto {
     pub schema_version: String,
     pub repo_name: String,
     pub root_path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
     pub crate_names: Vec<String>,
     pub summary: SummaryMetricsDto,
     pub scores: ScoreSummaryDto,
@@ -212,6 +214,7 @@ impl From<&RepoAnalysis> for StructuredReportDto {
             schema_version: "2.0".to_string(),
             repo_name: a.repo_name.clone(),
             root_path: a.root_path.clone(),
+            languages: a.languages.clone(),
             crate_names: a.crate_names.clone(),
             summary: SummaryMetricsDto {
                 total_code_lines: b.total_code_lines,
@@ -446,6 +449,9 @@ pub fn format_report_text(r: &StructuredReportDto) -> String {
     let mut out = String::new();
     out.push_str("=== code_shape 仓库结构均衡报告 ===\n");
     out.push_str(&format!("仓库名称 : {} ({})\n", r.repo_name, r.root_path));
+    if !r.languages.is_empty() {
+        out.push_str(&format!("语言类型 : {}\n", r.languages.join(", ")));
+    }
     out.push_str(&format!(
         "代码规模 : {} 生产行 / {} 测试行 / {} 文件 (折叠后 {} 节点) / {} 分组\n",
         r.summary.total_code_lines,
@@ -521,6 +527,9 @@ pub fn format_report_text(r: &StructuredReportDto) -> String {
 pub fn format_report_markdown(r: &StructuredReportDto) -> String {
     let mut md = String::new();
     md.push_str(&format!("# `{}` 结构均衡分析报告\n\n", r.repo_name));
+    if !r.languages.is_empty() {
+        md.push_str(&format!("- **语言**: `{}`\n", r.languages.join("`, `")));
+    }
     md.push_str(&format!(
         "- **路径**: `{}`\n- **规模**: {} 生产代码行 / {} 测试代码行 / {} 生产文件（折叠后 {} 节点）/ {} 个顶层分组\n- **角色分布**: 核心骨架 {} · 健康薄接口 {}（折叠为 {} 簇）· 异常胖接口 {}\n- **拓扑**: 最大深度 `Layer {}` · 循环依赖环 **{}** 组 · 跨域双向耦合 **{}** 对\n\n",
         r.root_path,
@@ -548,7 +557,7 @@ pub fn format_report_markdown(r: &StructuredReportDto) -> String {
         "| 依赖耦合 | {:.1} | 循环环 {} 组，双向耦合 {} 对 |\n",
         r.scores.coupling, r.summary.cycle_count, r.summary.mutual_group_pair_count
     ));
-    md.push_str(&format!("| 内部复杂 | {:.1} | 超长函数 / 分支复杂度 / unsafe |\n", r.scores.complexity));
+    md.push_str(&format!("| 内部复杂 | {:.1} | 超长函数 / 分支复杂度 / 非安全操作 |\n", r.scores.complexity));
     md.push_str(&format!("| 测试覆盖 | {:.1} | 测试代码 {} 行 |\n", r.scores.test, r.summary.total_test_lines));
     md.push_str(&format!(
         "| 2D 形态指标 | 偏心率 {:.1}% / 饱满度 {:.0}% | 街区 {} 个，分组凸包 {} 个 |\n\n",

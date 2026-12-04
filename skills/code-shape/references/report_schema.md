@@ -7,6 +7,7 @@
   "schema_version": "2.0",
   "repo_name": "my_repo",
   "root_path": "/abs/path",
+  "languages": ["cpp", "rust"],
   "crate_names": ["my_repo"],
   "summary": {
     "total_code_lines": 12000,
@@ -60,7 +61,7 @@
 | `role` | 含义 | 是否计入核心重心与核心 Gini |
 | :--- | :--- | :---: |
 | `core` | 业务核心模块（非叶端或有内部复用） | 是 |
-| `wiring` | `main.rs` / `lib.rs` / `mod.rs` 路由与胶水装配文件 | 否（轻量） |
+| `wiring` | `main.rs` / `lib.rs` / `mod.rs` / `main.cpp` 及纯转发伞头文件等装配入口 | 否（轻量） |
 | `thin_endpoint` | 健康薄接口/子命令/Handler（单接口单文件，低复杂度） | 否（默认折叠为簇） |
 | `endpoint_cluster` | 同目录多个 `thin_endpoint` 折叠后的轻量簇 | 否 |
 | `fat_endpoint` | 塞入过重业务逻辑的超标接口文件（不折叠，直接告警） | 是（直接警示） |
@@ -75,8 +76,8 @@
 | `mutual_group_coupling` | 两个顶层业务域/Crate 互相依赖 | 梳理单向依赖层次或提取公共底层模块 |
 | `unstable_foundation` | 高扇入底层模块反而依赖大量外层模块 | 剥离底层对上层的反向引用 |
 | `complexity_hotspot` | 单函数有效代码超长（>100 行，对齐 Clippy 默认值）或单函数/文件控制流分支过多 | 提取纯函数与阶段性辅助方法 |
-| `unsafe_cluster` | `unsafe` 代码块/签名过度集中 | 收敛到独立 FFI/底层安全封装边界并补充不变式注释与单测 |
-| `untested_module` | 大体量模块或分组缺少测试覆盖（已自动归功 `tests/` 与外置 `*_tests.rs`） | 为核心路径补充单元或集成测试 |
+| `unsafe_cluster` | 非安全底层操作过度集中（Rust `unsafe` 块/签名；C++ `reinterpret_cast`/`const_cast`/裸 `new`-`delete`/`malloc`-`free`/内联 `asm`） | 收敛到独立 FFI/底层安全封装边界，在 C++ 优先使用 RAII/智能指针并补充单测 |
+| `untested_module` | 大体量模块或分组缺少测试覆盖（已自动归功 `tests/`、外置 `*_tests.rs` 及 C++ `*_test.cpp` 穿透关联的 `.hpp`/`.cpp`） | 为核心路径补充单元或集成测试 |
 
 ## 4. `compare` 劣化判定规则（`verdict`）
 

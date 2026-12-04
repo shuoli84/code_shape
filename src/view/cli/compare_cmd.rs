@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::application::compare_repos::CompareReposUseCase;
-use crate::application::ports::{ImageFormat, MetricLens, ThemeId};
+use crate::application::ports::{ImageFormat, LanguageFilter, MetricLens, ThemeId};
 use crate::application::render_diagrams::{RenderBatchRequest, RenderDiagramsUseCase};
 use crate::application::report_dto::{
     format_diff_markdown, format_diff_text, StructuredReportDto,
@@ -14,6 +14,7 @@ use crate::view::cli::{CliOutcome, ReportFormat};
 pub struct CompareCmdInput {
     pub before: PathBuf,
     pub after: PathBuf,
+    pub lang: LanguageFilter,
     pub format: ReportFormat,
     pub out_dir: Option<PathBuf>,
     pub image_format: Option<ImageFormat>,
@@ -26,7 +27,7 @@ pub fn run_compare_cmd(
     renderer: Arc<RenderDiagramsUseCase>,
 ) -> Result<CliOutcome, String> {
     let (mut diff, after_analysis) = comparer
-        .execute(&input.before, &input.after)
+        .execute_with_lang(&input.before, &input.after, input.lang)
         .map_err(|e| e.to_string())?;
 
     if let Some(dir) = &input.out_dir {

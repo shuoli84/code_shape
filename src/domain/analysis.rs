@@ -20,6 +20,7 @@ pub struct ShapeViewData {
 pub struct RepoAnalysis {
     pub repo_name: String,
     pub root_path: String,
+    pub languages: Vec<String>,
     pub crate_names: Vec<String>,
     pub balance: BalanceReport,
     pub folded: ShapeViewData,

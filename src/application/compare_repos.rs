@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::application::analyze_repo::AnalyzeRepoUseCase;
-use crate::application::ports::AppError;
+use crate::application::ports::{AppError, LanguageFilter};
 use crate::application::report_dto::{DiffReportDto, StructuredReportDto};
 use crate::domain::analysis::RepoAnalysis;
 use crate::domain::diff::{compare_snapshots, AnalysisSnapshot};
@@ -22,8 +22,17 @@ impl CompareReposUseCase {
         before_target: &Path,
         after_target: &Path,
     ) -> Result<(DiffReportDto, Option<RepoAnalysis>), AppError> {
-        let (before_snapshot, _) = self.load_target(before_target)?;
-        let (after_snapshot, after_analysis) = self.load_target(after_target)?;
+        self.execute_with_lang(before_target, after_target, LanguageFilter::Auto)
+    }
+
+    pub fn execute_with_lang(
+        &self,
+        before_target: &Path,
+        after_target: &Path,
+        lang: LanguageFilter,
+    ) -> Result<(DiffReportDto, Option<RepoAnalysis>), AppError> {
+        let (before_snapshot, _) = self.load_target(before_target, lang)?;
+        let (after_snapshot, after_analysis) = self.load_target(after_target, lang)?;
         let diff = compare_snapshots(&before_snapshot, &after_snapshot);
         Ok((DiffReportDto::from(&diff), after_analysis))
     }
@@ -31,6 +40,7 @@ impl CompareReposUseCase {
     fn load_target(
         &self,
         target: &Path,
+        lang: LanguageFilter,
     ) -> Result<(AnalysisSnapshot, Option<RepoAnalysis>), AppError> {
         if !target.exists() {
             return Err(AppError::InvalidPath(target.display().to_string()));
@@ -45,7 +55,7 @@ impl CompareReposUseCase {
             return Ok((AnalysisSnapshot::from(&dto), None));
         }
 
-        let analysis = self.analyzer.execute(target)?;
+        let analysis = self.analyzer.execute_with_lang(target, lang)?;
         let dto = StructuredReportDto::from(&analysis);
         Ok((AnalysisSnapshot::from(&dto), Some(analysis)))
     }

@@ -37,12 +37,30 @@ pub struct DiagramRenderOptions {
     pub png_scale: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LanguageFilter {
+    #[default]
+    Auto,
+    Rust,
+    Cpp,
+}
+
+impl LanguageFilter {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Rust / C++",
+            Self::Rust => "Rust (.rs)",
+            Self::Cpp => "C++ (.h/.hpp/.c/.cc/.cpp/.cxx)",
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("路径不存在或无法访问: {0}")]
     InvalidPath(String),
-    #[error("未在目标路径下发现任何 Rust 源文件 (.rs): {0}")]
-    EmptyRustRepo(String),
+    #[error("未在目标路径下发现任何受支持的源文件: {0}")]
+    EmptyRepo(String),
     #[error("仓库扫描失败: {0}")]
     ScanFailed(String),
     #[error("报告解析失败: {0}")]
@@ -53,6 +71,14 @@ pub enum AppError {
 
 pub trait RepoScannerPort: Send + Sync {
     fn scan_repo(&self, path: &Path) -> Result<RawScannedRepo, AppError>;
+
+    fn scan_repo_with_lang(
+        &self,
+        path: &Path,
+        _lang: LanguageFilter,
+    ) -> Result<RawScannedRepo, AppError> {
+        self.scan_repo(path)
+    }
 }
 
 pub trait DiagramRendererPort: Send + Sync {
