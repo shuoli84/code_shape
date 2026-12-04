@@ -74,7 +74,7 @@
 | `dependency_cycle` | 强连通分量循环依赖（跨模块重罚，同 `mod` 兄弟小环轻警告） | 抽离共享领域模型或引入 Trait 反转依赖方向 |
 | `mutual_group_coupling` | 两个顶层业务域/Crate 互相依赖 | 梳理单向依赖层次或提取公共底层模块 |
 | `unstable_foundation` | 高扇入底层模块反而依赖大量外层模块 | 剥离底层对上层的反向引用 |
-| `complexity_hotspot` | 单函数超长（>90 行）或控制流分支过多 | 提取纯函数与阶段性辅助方法 |
+| `complexity_hotspot` | 单函数有效代码超长（>100 行，对齐 Clippy 默认值）或单函数/文件控制流分支过多 | 提取纯函数与阶段性辅助方法 |
 | `unsafe_cluster` | `unsafe` 代码块/签名过度集中 | 收敛到独立 FFI/底层安全封装边界并补充不变式注释与单测 |
 | `untested_module` | 大体量模块或分组缺少测试覆盖（已自动归功 `tests/` 与外置 `*_tests.rs`） | 为核心路径补充单元或集成测试 |
 

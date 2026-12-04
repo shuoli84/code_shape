@@ -116,6 +116,7 @@ pub struct NodeMetrics {
     pub private_items: usize,
     pub fn_count: usize,
     pub max_fn_lines: usize,
+    pub max_fn_complexity: usize,
     pub complexity_score: usize,
     pub unsafe_count: usize,
     pub test_fn_count: usize,

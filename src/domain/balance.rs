@@ -1,6 +1,16 @@
 use crate::domain::repo_graph::{GraphNode, GroupSummary, NodeRole};
 use crate::domain::topology::TopologySummary;
 
+/// Single-function effective body line thresholds, aligned with `clippy::too_many_lines` (100).
+pub const FN_LINES_WARNING_THRESHOLD: usize = 100;
+pub const FN_LINES_CRITICAL_THRESHOLD: usize = 180;
+/// Single-function control-flow branch complexity thresholds.
+pub const FN_COMPLEXITY_WARNING_THRESHOLD: usize = 25;
+pub const FN_COMPLEXITY_CRITICAL_THRESHOLD: usize = 45;
+/// File-level control-flow branch complexity thresholds.
+pub const FILE_COMPLEXITY_WARNING_THRESHOLD: usize = 120;
+pub const FILE_COMPLEXITY_CRITICAL_THRESHOLD: usize = 220;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImbalanceKind {
     GodModule,
@@ -219,14 +229,48 @@ fn score_coupling_dimension(
     topology: &TopologySummary,
     findings: &mut Vec<ImbalanceFinding>,
 ) -> f64 {
-    let mut penalty = 0.0;
     let total_nodes = nodes.len().max(1);
+    let core_nodes = nodes.iter().filter(|n| n.role == NodeRole::Core).count();
+    let (cross_cycle_nodes, intra_cycle_count) =
+        record_cycle_findings(nodes, &topology.cycles, findings);
+    record_mutual_group_findings(nodes, topology, findings);
+    let unstable_weight = record_unstable_foundation_findings(nodes, findings);
+
+    let mut pressure = 0.0;
+    if cross_cycle_nodes > 0 {
+        let cycle_ratio = (cross_cycle_nodes as f64 / total_nodes as f64).min(1.0);
+        pressure += 0.35 + cycle_ratio * 1.45;
+    }
+    if intra_cycle_count > 0 {
+        pressure += 0.35 * (intra_cycle_count as f64 / total_nodes.max(10) as f64);
+    }
+    if !topology.mutual_group_pairs.is_empty() {
+        let pair_count = topology.mutual_group_pairs.len() as f64;
+        let group_scale = distinct_group_count(nodes).max(2) as f64;
+        pressure += 0.45 * (pair_count / group_scale) + 0.05 * pair_count.ln_1p();
+    }
+    if unstable_weight > 0.0 {
+        let core_scale = core_nodes.max(4) as f64;
+        pressure += 1.4 * (unstable_weight / core_scale);
+    }
+    if topology.layer_skip_edges > 0 {
+        let skip_ratio = topology.layer_skip_edges as f64 / total_nodes as f64;
+        pressure += 0.12 * skip_ratio / (1.0 + 0.35 * skip_ratio);
+    }
+
+    (100.0 / (1.0 + pressure)).clamp(0.0, 100.0)
+}
+
+fn record_cycle_findings(
+    nodes: &[GraphNode],
+    cycles: &[Vec<String>],
+    findings: &mut Vec<ImbalanceFinding>,
+) -> (usize, usize) {
     let node_map: std::collections::HashMap<&str, &GraphNode> =
         nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-
     let mut cross_cycle_nodes = 0usize;
     let mut intra_cycle_count = 0usize;
-    for cycle in &topology.cycles {
+    for cycle in cycles {
         if is_intra_module_cycle(cycle, &node_map) {
             intra_cycle_count += 1;
             findings.push(ImbalanceFinding {
@@ -250,17 +294,15 @@ fn score_coupling_dimension(
             });
         }
     }
+    (cross_cycle_nodes, intra_cycle_count)
+}
 
-    if cross_cycle_nodes > 0 {
-        let cycle_ratio = (cross_cycle_nodes as f64 / total_nodes as f64).min(1.0);
-        penalty += 25.0 + cycle_ratio * 55.0;
-    }
-    if intra_cycle_count > 0 {
-        penalty += (intra_cycle_count as f64 * 3.0).min(12.0);
-    }
-
+fn record_mutual_group_findings(
+    nodes: &[GraphNode],
+    topology: &TopologySummary,
+    findings: &mut Vec<ImbalanceFinding>,
+) {
     for pair in &topology.mutual_group_pairs {
-        penalty += 8.0;
         let target = nodes
             .iter()
             .filter(|n| n.group_name == pair.group_a || n.group_name == pair.group_b)
@@ -277,11 +319,17 @@ fn score_coupling_dimension(
             ),
         });
     }
+}
 
+fn record_unstable_foundation_findings(
+    nodes: &[GraphNode],
+    findings: &mut Vec<ImbalanceFinding>,
+) -> f64 {
+    let mut unstable_weight = 0.0;
     for node in nodes {
         if node.role == NodeRole::Core && node.metrics.fan_in >= 3 && node.metrics.instability > 0.60
         {
-            penalty += 8.0;
+            unstable_weight += 0.6 + ((node.metrics.instability - 0.60) / 0.40).clamp(0.0, 1.0);
             findings.push(ImbalanceFinding {
                 kind: ImbalanceKind::UnstableFoundation,
                 severity: Severity::Warning,
@@ -294,10 +342,19 @@ fn score_coupling_dimension(
             });
         }
     }
+    unstable_weight
+}
 
-    let skip_ratio = topology.layer_skip_edges as f64 / (total_nodes as f64);
-    penalty += (skip_ratio * 6.0).min(14.0);
-    (100.0 - penalty).clamp(0.0, 100.0)
+fn distinct_group_count(nodes: &[GraphNode]) -> usize {
+    let mut groups: std::collections::HashSet<&str> = nodes
+        .iter()
+        .filter(|n| n.group_name != "entry")
+        .map(|n| n.group_name.as_str())
+        .collect();
+    if groups.is_empty() {
+        groups = nodes.iter().map(|n| n.group_name.as_str()).collect();
+    }
+    groups.len()
 }
 
 fn is_intra_module_cycle(
@@ -329,41 +386,118 @@ fn is_intra_module_cycle(
 }
 
 fn score_complexity_dimension(nodes: &[GraphNode], findings: &mut Vec<ImbalanceFinding>) -> f64 {
-    let mut penalty = 0.0;
-    for node in nodes {
-        if node.metrics.max_fn_lines > 90 {
-            let excess = (node.metrics.max_fn_lines - 90) as f64 * 0.25;
-            penalty += excess.min(20.0);
-            findings.push(ImbalanceFinding {
-                kind: ImbalanceKind::ComplexityHotspot,
-                severity: if node.metrics.max_fn_lines > 160 {
-                    Severity::Critical
-                } else {
-                    Severity::Warning
-                },
-                target_node_id: Some(node.id.clone()),
-                title: format!("超长函数热点：{}", node.qualified_name),
-                detail: format!(
-                    "最大单函数达 {} 行，控制流分支复杂度 {}",
-                    node.metrics.max_fn_lines, node.metrics.complexity_score
-                ),
-            });
-        }
-        if node.metrics.unsafe_count >= 2 {
-            penalty += (node.metrics.unsafe_count as f64 * 4.0).min(18.0);
-            findings.push(ImbalanceFinding {
-                kind: ImbalanceKind::UnsafeCluster,
-                severity: Severity::Warning,
-                target_node_id: Some(node.id.clone()),
-                title: format!("unsafe 集中区：{}", node.qualified_name),
-                detail: format!(
-                    "包含 {} 处 unsafe 块或签名，建议确认隔离边界",
-                    node.metrics.unsafe_count
-                ),
-            });
-        }
+    if nodes.is_empty() {
+        return 100.0;
     }
-    (100.0 - penalty).clamp(0.0, 100.0)
+
+    let mut eval_nodes: Vec<&GraphNode> = nodes
+        .iter()
+        .filter(|n| {
+            n.role != NodeRole::Wiring
+                || n.metrics.code_lines >= 25
+                || n.metrics.max_fn_lines > FN_LINES_WARNING_THRESHOLD
+                || n.metrics.max_fn_complexity >= FN_COMPLEXITY_WARNING_THRESHOLD
+                || n.metrics.complexity_score > 60
+                || n.metrics.unsafe_count >= 2
+        })
+        .collect();
+    if eval_nodes.is_empty() {
+        eval_nodes = nodes.iter().collect();
+    }
+
+    let mut burdens: Vec<f64> = Vec::with_capacity(eval_nodes.len());
+    for node in &eval_nodes {
+        record_complexity_findings(node, findings);
+        burdens.push(node_complexity_burden(node));
+    }
+
+    burdens.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let n = burdens.len().max(1);
+    let mean_burden = burdens.iter().sum::<f64>() / n as f64;
+    let tail_k = ((n as f64 * 0.05).ceil() as usize).clamp(1, 5).min(n);
+    let tail_burden = burdens.iter().take(tail_k).sum::<f64>() / tail_k as f64;
+
+    let pressure = 3.2 * mean_burden + 0.30 * tail_burden;
+    (100.0 / (1.0 + pressure)).clamp(0.0, 100.0)
+}
+
+fn node_complexity_burden(node: &GraphNode) -> f64 {
+    let mut burden = 0.0;
+    if node.metrics.max_fn_lines > FN_LINES_WARNING_THRESHOLD {
+        let excess = (node.metrics.max_fn_lines - FN_LINES_WARNING_THRESHOLD) as f64
+            / (FN_LINES_CRITICAL_THRESHOLD - FN_LINES_WARNING_THRESHOLD) as f64;
+        // Scale long-function penalty by per-function branch complexity so purely declarative
+        // long mappings/builders are weighed lighter than deeply branched functions.
+        let cx_factor = 0.55 + 0.45 * (node.metrics.max_fn_complexity as f64 / 15.0).min(1.5);
+        burden += soft_excess(excess, 3.0) * cx_factor;
+    }
+    if node.metrics.max_fn_complexity > FN_COMPLEXITY_WARNING_THRESHOLD {
+        let excess = (node.metrics.max_fn_complexity - FN_COMPLEXITY_WARNING_THRESHOLD) as f64
+            / (FN_COMPLEXITY_CRITICAL_THRESHOLD - FN_COMPLEXITY_WARNING_THRESHOLD) as f64;
+        burden += 0.75 * soft_excess(excess, 3.0);
+    }
+    if node.metrics.complexity_score > 60 {
+        let excess = (node.metrics.complexity_score - 60) as f64 / 70.0;
+        burden += 0.20 * soft_excess(excess, 3.0);
+    }
+    if node.metrics.unsafe_count >= 2 {
+        let excess = 0.45 + (node.metrics.unsafe_count - 2) as f64 * 0.35;
+        burden += soft_excess(excess, 3.0);
+    }
+    burden
+}
+
+fn soft_excess(x: f64, linear_cap: f64) -> f64 {
+    if x <= linear_cap {
+        x
+    } else {
+        linear_cap + (x - linear_cap).ln_1p()
+    }
+}
+
+fn record_complexity_findings(node: &GraphNode, findings: &mut Vec<ImbalanceFinding>) {
+    let long_fn = node.metrics.max_fn_lines > FN_LINES_WARNING_THRESHOLD;
+    let high_fn_branch = node.metrics.max_fn_complexity >= FN_COMPLEXITY_WARNING_THRESHOLD;
+    let high_file_branch = node.metrics.complexity_score >= FILE_COMPLEXITY_WARNING_THRESHOLD;
+    if long_fn || high_fn_branch || high_file_branch {
+        let severity = if node.metrics.max_fn_lines > FN_LINES_CRITICAL_THRESHOLD
+            || node.metrics.max_fn_complexity >= FN_COMPLEXITY_CRITICAL_THRESHOLD
+            || node.metrics.complexity_score >= FILE_COMPLEXITY_CRITICAL_THRESHOLD
+        {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        };
+        let title = if long_fn {
+            format!("超长函数热点：{}", node.qualified_name)
+        } else {
+            format!("高分支复杂度热点：{}", node.qualified_name)
+        };
+        findings.push(ImbalanceFinding {
+            kind: ImbalanceKind::ComplexityHotspot,
+            severity,
+            target_node_id: Some(node.id.clone()),
+            title,
+            detail: format!(
+                "最大单函数有效代码 {} 行（单函数分支复杂度 {}），文件总分支复杂度 {}",
+                node.metrics.max_fn_lines,
+                node.metrics.max_fn_complexity,
+                node.metrics.complexity_score
+            ),
+        });
+    }
+    if node.metrics.unsafe_count >= 2 {
+        findings.push(ImbalanceFinding {
+            kind: ImbalanceKind::UnsafeCluster,
+            severity: Severity::Warning,
+            target_node_id: Some(node.id.clone()),
+            title: format!("unsafe 集中区：{}", node.qualified_name),
+            detail: format!(
+                "包含 {} 处 unsafe 块或签名，建议确认隔离边界",
+                node.metrics.unsafe_count
+            ),
+        });
+    }
 }
 
 fn score_test_dimension(
@@ -436,6 +570,7 @@ pub fn gini_coefficient(values: &[f64]) -> f64 {
 mod tests {
     use super::*;
     use crate::domain::repo_graph::{NodeKind, NodeMetrics};
+    use crate::domain::topology::MutualGroupPair;
 
     fn node_with_path(id: &str, group: &str, path: &str) -> GraphNode {
         GraphNode {
@@ -456,6 +591,23 @@ mod tests {
                 ..NodeMetrics::default()
             },
         }
+    }
+
+    fn complexity_node(
+        id: &str,
+        max_fn_lines: usize,
+        max_fn_cx: usize,
+        cx: usize,
+        unsafe_count: usize,
+    ) -> GraphNode {
+        let mut node = node_with_path(id, "core", &format!("src/core/{id}.rs"));
+        node.metrics.in_cycle = false;
+        node.metrics.code_lines = max_fn_lines.max(40);
+        node.metrics.max_fn_lines = max_fn_lines;
+        node.metrics.max_fn_complexity = max_fn_cx;
+        node.metrics.complexity_score = cx;
+        node.metrics.unsafe_count = unsafe_count;
+        node
     }
 
     #[test]
@@ -491,5 +643,154 @@ mod tests {
         let cross_score = score_coupling_dimension(&cross_nodes, &topo, &mut cross_findings);
         assert!(cross_score < 40.0);
         assert_eq!(cross_findings[0].severity, Severity::Critical);
+    }
+
+    #[test]
+    fn large_legacy_repo_complexity_does_not_floor_at_zero_and_responds_to_single_fix() {
+        // 500 nodes with 142 hotspots (44 critical + 98 warning) and 16 unsafe clusters
+        let mut nodes = Vec::with_capacity(500);
+        for i in 0..342 {
+            nodes.push(complexity_node(&format!("clean_{i}"), 45, 6, 15, 0));
+        }
+        for i in 0..98 {
+            nodes.push(complexity_node(&format!("warn_{i}"), 130, 18, 55, 0));
+        }
+        for i in 0..44 {
+            nodes.push(complexity_node(&format!("crit_{i}"), 220, 38, 120, 0));
+        }
+        for i in 0..16 {
+            nodes.push(complexity_node(&format!("unsafe_{i}"), 80, 10, 30, 4));
+        }
+
+        let mut before_findings = Vec::new();
+        let before_score = score_complexity_dimension(&nodes, &mut before_findings);
+        assert!(
+            before_score > 15.0 && before_score < 50.0,
+            "expected non-zero gradient score for heavy legacy repo, got {before_score}"
+        );
+        assert_eq!(
+            before_findings
+                .iter()
+                .filter(|f| f.kind == ImbalanceKind::ComplexityHotspot)
+                .count(),
+            142
+        );
+        assert_eq!(
+            before_findings
+                .iter()
+                .filter(|f| f.kind == ImbalanceKind::UnsafeCluster)
+                .count(),
+            16
+        );
+
+        // Fix a single critical hotspot -> score must strictly increase (no floor saturation)
+        let crit_idx = nodes.iter().position(|n| n.id == "crit_0").unwrap();
+        nodes[crit_idx].metrics.max_fn_lines = 55;
+        nodes[crit_idx].metrics.max_fn_complexity = 6;
+        nodes[crit_idx].metrics.complexity_score = 20;
+
+        let mut after_findings = Vec::new();
+        let after_score = score_complexity_dimension(&nodes, &mut after_findings);
+        assert!(
+            after_score > before_score + 0.1,
+            "fixing 1 critical hotspot should lift score visibly: {before_score} -> {after_score}"
+        );
+    }
+
+    #[test]
+    fn complexity_tail_penalty_flags_single_monster_and_branching_hotspots() {
+        let mut nodes: Vec<GraphNode> = (0..499)
+            .map(|i| complexity_node(&format!("clean_{i}"), 40, 5, 12, 0))
+            .collect();
+        nodes.push(complexity_node("monster", 350, 42, 130, 0));
+
+        let mut findings = Vec::new();
+        let score = score_complexity_dimension(&nodes, &mut findings);
+        assert!(
+            score < 90.0 && score > 60.0,
+            "single extreme monster in large repo should remain visible without collapsing score: {score}"
+        );
+
+        // High per-function branching with short body should trigger ComplexityHotspot
+        let branchy = vec![
+            complexity_node("clean", 30, 4, 10, 0),
+            complexity_node("dispatcher", 55, 32, 40, 0),
+        ];
+        let mut branch_findings = Vec::new();
+        let branch_score = score_complexity_dimension(&branchy, &mut branch_findings);
+        assert!(branch_score < 85.0);
+        assert!(branch_findings
+            .iter()
+            .any(|f| f.kind == ImbalanceKind::ComplexityHotspot
+                && f.target_node_id.as_deref() == Some("dispatcher")));
+
+        // Declarative long builder (low per-fn complexity) should score higher than branched spaghetti of same length
+        let declarative = vec![
+            complexity_node("clean", 30, 4, 10, 0),
+            complexity_node("builder", 130, 2, 12, 0),
+        ];
+        let spaghetti = vec![
+            complexity_node("clean", 30, 4, 10, 0),
+            complexity_node("spaghetti", 130, 32, 42, 0),
+        ];
+        let dec_score = score_complexity_dimension(&declarative, &mut Vec::new());
+        let spa_score = score_complexity_dimension(&spaghetti, &mut Vec::new());
+        assert!(
+            dec_score > spa_score + 15.0,
+            "declarative long fn ({dec_score}) should be penalized much lighter than branched fn ({spa_score})"
+        );
+    }
+
+    #[test]
+    fn large_repo_coupling_scales_without_zero_floor_and_rewards_incremental_fixes() {
+        let mut nodes = Vec::with_capacity(200);
+        for i in 0..200 {
+            let group = format!("grp_{}", i % 20);
+            let mut n = node_with_path(&format!("n_{i}"), &group, &format!("src/{group}/n_{i}.rs"));
+            n.metrics.in_cycle = false;
+            if i < 30 {
+                n.metrics.fan_in = 6;
+                n.metrics.fan_out = 16;
+                n.metrics.instability = 16.0 / 22.0;
+            }
+            nodes.push(n);
+        }
+
+        let mutual_pairs: Vec<MutualGroupPair> = (0..15)
+            .map(|i| MutualGroupPair {
+                group_a: format!("grp_{i}"),
+                group_b: format!("grp_{}", i + 1),
+                a_to_b: 2,
+                b_to_a: 2,
+            })
+            .collect();
+        let mut topo = TopologySummary {
+            mutual_group_pairs: mutual_pairs,
+            layer_skip_edges: 120,
+            ..TopologySummary::default()
+        };
+
+        let mut before_findings = Vec::new();
+        let before = score_coupling_dimension(&nodes, &topo, &mut before_findings);
+        assert!(
+            before > 20.0 && before < 75.0,
+            "large repo with 15 mutual pairs and 30 unstable nodes should not saturate at 0.0: {before}"
+        );
+
+        // Resolve 1 mutual pair -> strictly improves score
+        topo.mutual_group_pairs.pop();
+        let mut after_pair_findings = Vec::new();
+        let after_pair = score_coupling_dimension(&nodes, &topo, &mut after_pair_findings);
+        assert!(after_pair > before + 0.5, "{before} -> {after_pair}");
+
+        // Stabilize 1 unstable foundation -> strictly improves score further
+        nodes[0].metrics.fan_out = 1;
+        nodes[0].metrics.instability = 1.0 / 7.0;
+        let mut after_unstable_findings = Vec::new();
+        let after_unstable = score_coupling_dimension(&nodes, &topo, &mut after_unstable_findings);
+        assert!(
+            after_unstable > after_pair,
+            "{after_pair} -> {after_unstable}"
+        );
     }
 }

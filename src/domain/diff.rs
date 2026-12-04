@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::domain::balance::FN_LINES_WARNING_THRESHOLD;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffVerdict {
     Improved,
@@ -318,7 +320,7 @@ fn diff_nodes(before: &[SnapshotNode], after: &[SnapshotNode]) -> (Vec<NodeChang
             if cur.role == "fat_endpoint" {
                 new_reg.push(format!("新增异常胖接口（{} LOC）", cur.code_lines));
             }
-            if cur.max_fn_lines > 90 {
+            if cur.max_fn_lines > FN_LINES_WARNING_THRESHOLD {
                 new_reg.push(format!("新增文件含超长函数（{} 行）", cur.max_fn_lines));
             }
             if cur.code_lines >= 120 && cur.test_lines == 0 && cur.role == "core" {

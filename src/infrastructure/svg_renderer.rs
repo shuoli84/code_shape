@@ -880,7 +880,10 @@ fn resolve_node_style(
             }
         }
         MetricLens::Complexity => {
-            if m.max_fn_lines > 90 || m.unsafe_count > 0 {
+            if m.max_fn_lines > crate::domain::balance::FN_LINES_WARNING_THRESHOLD
+                || m.max_fn_complexity >= crate::domain::balance::FN_COMPLEXITY_WARNING_THRESHOLD
+                || m.unsafe_count > 0
+            {
                 NodeStyle {
                     fill_hex: theme.warning,
                     outline_hex: theme.text_main,

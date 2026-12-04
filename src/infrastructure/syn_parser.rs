@@ -14,6 +14,7 @@ pub struct ParsedRustFile {
     pub private_items: usize,
     pub fn_count: usize,
     pub max_fn_lines: usize,
+    pub max_fn_complexity: usize,
     pub complexity_score: usize,
     pub unsafe_count: usize,
     pub test_fn_count: usize,
@@ -22,18 +23,32 @@ pub struct ParsedRustFile {
     pub test_only_submodules: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    Blank,
+    Comment,
+    Code,
+}
+
 pub fn parse_rust_source(source: &str, is_integration_test_file: bool) -> ParsedRustFile {
     let Ok(ast) = syn::parse_file(source) else {
         return fallback_line_scan(source, is_integration_test_file);
     };
 
+    let source_lines: Vec<&str> = source.lines().collect();
+    let line_kinds = classify_line_kinds(&source_lines);
+
     let mut collector = AstCollector {
+        source_lines: &source_lines,
+        line_kinds: &line_kinds,
         in_test_scope: is_integration_test_file,
         test_ranges: Vec::new(),
         pub_items: 0,
         private_items: 0,
         fn_count: 0,
         max_fn_lines: 0,
+        max_fn_complexity: 0,
+        fn_complexity_stack: Vec::new(),
         complexity_score: 0,
         unsafe_count: 0,
         test_fn_count: 0,
@@ -45,7 +60,7 @@ pub fn parse_rust_source(source: &str, is_integration_test_file: bool) -> Parsed
     collector.visit_file(&ast);
 
     let (code_lines, comment_lines, test_lines) =
-        classify_lines(source, &collector.test_ranges, is_integration_test_file);
+        summarize_line_kinds(&line_kinds, &collector.test_ranges, is_integration_test_file);
 
     ParsedRustFile {
         code_lines,
@@ -55,6 +70,7 @@ pub fn parse_rust_source(source: &str, is_integration_test_file: bool) -> Parsed
         private_items: collector.private_items,
         fn_count: collector.fn_count,
         max_fn_lines: collector.max_fn_lines,
+        max_fn_complexity: collector.max_fn_complexity,
         complexity_score: collector.complexity_score,
         unsafe_count: collector.unsafe_count,
         test_fn_count: collector.test_fn_count,
@@ -64,13 +80,17 @@ pub fn parse_rust_source(source: &str, is_integration_test_file: bool) -> Parsed
     }
 }
 
-struct AstCollector {
+struct AstCollector<'a> {
+    source_lines: &'a [&'a str],
+    line_kinds: &'a [LineKind],
     in_test_scope: bool,
     test_ranges: Vec<(usize, usize)>,
     pub_items: usize,
     private_items: usize,
     fn_count: usize,
     max_fn_lines: usize,
+    max_fn_complexity: usize,
+    fn_complexity_stack: Vec<usize>,
     complexity_score: usize,
     unsafe_count: usize,
     test_fn_count: usize,
@@ -79,7 +99,7 @@ struct AstCollector {
     test_only_submodules: Vec<String>,
 }
 
-impl AstCollector {
+impl<'a> AstCollector<'a> {
     fn record_visibility(&mut self, vis: &Visibility) {
         if self.in_test_scope {
             return;
@@ -90,9 +110,19 @@ impl AstCollector {
             self.private_items += 1;
         }
     }
+
+    fn record_branch_complexity(&mut self, weight: usize) {
+        if self.in_test_scope {
+            return;
+        }
+        self.complexity_score += weight;
+        if let Some(current_fn_cx) = self.fn_complexity_stack.last_mut() {
+            *current_fn_cx += weight;
+        }
+    }
 }
 
-impl<'ast> Visit<'ast> for AstCollector {
+impl<'ast> Visit<'ast> for AstCollector<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::Struct(ItemStruct { attrs, vis, .. })
@@ -164,12 +194,16 @@ impl<'ast> Visit<'ast> for AstCollector {
 
         self.record_visibility(&node.vis);
         self.fn_count += 1;
-        let fn_lines = end.saturating_sub(start) + 1;
+        let fn_lines = count_effective_body_lines(self.source_lines, self.line_kinds, &node.block);
         self.max_fn_lines = self.max_fn_lines.max(fn_lines);
         if node.sig.unsafety.is_some() {
             self.unsafe_count += 1;
         }
+        self.fn_complexity_stack.push(0);
         visit::visit_item_fn(self, node);
+        if let Some(fn_cx) = self.fn_complexity_stack.pop() {
+            self.max_fn_complexity = self.max_fn_complexity.max(fn_cx);
+        }
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
@@ -212,12 +246,16 @@ impl<'ast> Visit<'ast> for AstCollector {
 
         self.record_visibility(&node.vis);
         self.fn_count += 1;
-        let fn_lines = end.saturating_sub(start) + 1;
+        let fn_lines = count_effective_body_lines(self.source_lines, self.line_kinds, &node.block);
         self.max_fn_lines = self.max_fn_lines.max(fn_lines);
         if node.sig.unsafety.is_some() {
             self.unsafe_count += 1;
         }
+        self.fn_complexity_stack.push(0);
         visit::visit_impl_item_fn(self, node);
+        if let Some(fn_cx) = self.fn_complexity_stack.pop() {
+            self.max_fn_complexity = self.max_fn_complexity.max(fn_cx);
+        }
     }
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
@@ -230,44 +268,32 @@ impl<'ast> Visit<'ast> for AstCollector {
     }
 
     fn visit_expr_if(&mut self, node: &'ast ExprIf) {
-        if !self.in_test_scope {
-            self.complexity_score += 1;
-        }
+        self.record_branch_complexity(1);
         visit::visit_expr_if(self, node);
     }
 
     fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
-        if !self.in_test_scope {
-            self.complexity_score += node.arms.len().max(1);
-        }
+        self.record_branch_complexity(node.arms.len().max(1));
         visit::visit_expr_match(self, node);
     }
 
     fn visit_expr_loop(&mut self, node: &'ast ExprLoop) {
-        if !self.in_test_scope {
-            self.complexity_score += 1;
-        }
+        self.record_branch_complexity(1);
         visit::visit_expr_loop(self, node);
     }
 
     fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {
-        if !self.in_test_scope {
-            self.complexity_score += 1;
-        }
+        self.record_branch_complexity(1);
         visit::visit_expr_for_loop(self, node);
     }
 
     fn visit_expr_while(&mut self, node: &'ast ExprWhile) {
-        if !self.in_test_scope {
-            self.complexity_score += 1;
-        }
+        self.record_branch_complexity(1);
         visit::visit_expr_while(self, node);
     }
 
     fn visit_expr_try(&mut self, node: &'ast ExprTry) {
-        if !self.in_test_scope {
-            self.complexity_score += 1;
-        }
+        self.record_branch_complexity(1);
         visit::visit_expr_try(self, node);
     }
 
@@ -366,25 +392,75 @@ fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<
     }
 }
 
-fn classify_lines(
-    source: &str,
-    test_ranges: &[(usize, usize)],
-    is_integration_test_file: bool,
-) -> (usize, usize, usize) {
-    let mut code_lines = 0usize;
-    let mut comment_lines = 0usize;
-    let mut test_lines = 0usize;
+fn count_effective_body_lines(
+    source_lines: &[&str],
+    line_kinds: &[LineKind],
+    block: &syn::Block,
+) -> usize {
+    let open = block.brace_token.span.open().end();
+    let close = block.brace_token.span.close().start();
+    if open.line == 0 || close.line == 0 || open.line > close.line {
+        return 0;
+    }
+
+    if open.line == close.line {
+        let Some(&line) = source_lines.get(open.line - 1) else {
+            return 0;
+        };
+        let inside: String = line
+            .chars()
+            .skip(open.column)
+            .take(close.column.saturating_sub(open.column))
+            .collect();
+        return usize::from(has_effective_code_fragment(&inside));
+    }
+
+    let mut count = 0usize;
+    if let Some(&first_line) = source_lines.get(open.line - 1) {
+        let after_open: String = first_line.chars().skip(open.column).collect();
+        if has_effective_code_fragment(&after_open) {
+            count += 1;
+        }
+    }
+
+    let mid_start = open.line + 1;
+    let mid_end = close.line.saturating_sub(1);
+    if mid_start <= mid_end {
+        for line_no in mid_start..=mid_end {
+            if line_kinds.get(line_no - 1) == Some(&LineKind::Code) {
+                count += 1;
+            }
+        }
+    }
+
+    if let Some(&last_line) = source_lines.get(close.line - 1) {
+        let before_close: String = last_line.chars().take(close.column).collect();
+        if has_effective_code_fragment(&before_close) {
+            count += 1;
+        }
+    }
+
+    count
+}
+
+fn has_effective_code_fragment(fragment: &str) -> bool {
+    let trimmed = fragment.trim();
+    !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with("/*")
+}
+
+fn classify_line_kinds(source_lines: &[&str]) -> Vec<LineKind> {
+    let mut kinds = Vec::with_capacity(source_lines.len());
     let mut in_block_comment = false;
 
-    for (idx, raw_line) in source.lines().enumerate() {
-        let line_no = idx + 1;
+    for raw_line in source_lines {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
+            kinds.push(LineKind::Blank);
             continue;
         }
 
         if in_block_comment {
-            comment_lines += 1;
+            kinds.push(LineKind::Comment);
             if trimmed.contains("*/") {
                 in_block_comment = false;
             }
@@ -392,27 +468,49 @@ fn classify_lines(
         }
 
         if trimmed.starts_with("//") {
-            comment_lines += 1;
+            kinds.push(LineKind::Comment);
             continue;
         }
 
         if trimmed.starts_with("/*") {
-            comment_lines += 1;
+            kinds.push(LineKind::Comment);
             if !trimmed.contains("*/") {
                 in_block_comment = true;
             }
             continue;
         }
 
-        let in_test = is_integration_test_file
-            || test_ranges
-                .iter()
-                .any(|&(start, end)| line_no >= start && line_no <= end);
+        kinds.push(LineKind::Code);
+    }
 
-        if in_test {
-            test_lines += 1;
-        } else {
-            code_lines += 1;
+    kinds
+}
+
+fn summarize_line_kinds(
+    line_kinds: &[LineKind],
+    test_ranges: &[(usize, usize)],
+    is_integration_test_file: bool,
+) -> (usize, usize, usize) {
+    let mut code_lines = 0usize;
+    let mut comment_lines = 0usize;
+    let mut test_lines = 0usize;
+
+    for (idx, kind) in line_kinds.iter().enumerate() {
+        let line_no = idx + 1;
+        match kind {
+            LineKind::Blank => {}
+            LineKind::Comment => comment_lines += 1,
+            LineKind::Code => {
+                let in_test = is_integration_test_file
+                    || test_ranges
+                        .iter()
+                        .any(|&(start, end)| line_no >= start && line_no <= end);
+                if in_test {
+                    test_lines += 1;
+                } else {
+                    code_lines += 1;
+                }
+            }
         }
     }
 
@@ -420,8 +518,10 @@ fn classify_lines(
 }
 
 fn fallback_line_scan(source: &str, is_integration_test_file: bool) -> ParsedRustFile {
+    let source_lines: Vec<&str> = source.lines().collect();
+    let line_kinds = classify_line_kinds(&source_lines);
     let (code_lines, comment_lines, test_lines) =
-        classify_lines(source, &[], is_integration_test_file);
+        summarize_line_kinds(&line_kinds, &[], is_integration_test_file);
     ParsedRustFile {
         code_lines,
         comment_lines,
@@ -471,9 +571,61 @@ mod tests {
         assert_eq!(parsed.comment_lines, 1);
         assert_eq!(parsed.pub_items, 2); // pub struct Engine + pub fn compute
         assert_eq!(parsed.fn_count, 1);
+        assert_eq!(parsed.max_fn_lines, 5);
+        assert_eq!(parsed.max_fn_complexity, 1);
         assert_eq!(parsed.test_fn_count, 1);
         assert_eq!(parsed.unsafe_count, 1);
         assert!(parsed.complexity_score >= 1);
         assert_eq!(parsed.use_paths.len(), 2);
+    }
+
+    #[test]
+    fn fn_lines_counts_only_effective_body_lines_and_tracks_per_fn_complexity() {
+        let src = r#"
+/// Doc comment line 1
+/// Doc comment line 2
+/// Doc comment line 3
+#[inline]
+pub fn well_documented(
+    a: i32,
+    b: i32,
+) -> i32 {
+    // leading comment inside body
+
+    /* multi-line
+       block comment */
+    let sum = a + b;
+
+    if sum > 0 {
+        sum
+    } else {
+        0
+    }
+}
+
+pub fn branchy(x: i32) -> i32 {
+    let mut acc = 0;
+    for i in 0..x {
+        if i % 2 == 0 {
+            acc += match i % 3 {
+                0 => 1,
+                1 => 2,
+                _ => 3,
+            };
+        }
+    }
+    acc
+}
+
+pub fn one_liner(x: i32) -> i32 { x + 1 }
+pub fn empty_fn() {}
+"#;
+        let parsed = parse_rust_source(src, false);
+        // well_documented body effective lines: let sum + if + sum + } else { + 0 + } = 6 lines (doc/attr/sig/comments/blanks excluded)
+        // branchy body effective lines: 11 lines
+        assert_eq!(parsed.max_fn_lines, 11);
+        // branchy complexity: for(1) + if(1) + match(3 arms) = 5; well_documented = 1 -> file total = 6, max_fn = 5
+        assert_eq!(parsed.max_fn_complexity, 5);
+        assert_eq!(parsed.complexity_score, 6);
     }
 }

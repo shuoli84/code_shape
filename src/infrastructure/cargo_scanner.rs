@@ -338,6 +338,7 @@ fn build_graph_nodes(
                 private_items: u.parsed.private_items,
                 fn_count: u.parsed.fn_count,
                 max_fn_lines: u.parsed.max_fn_lines,
+                max_fn_complexity: u.parsed.max_fn_complexity,
                 complexity_score: u.parsed.complexity_score,
                 unsafe_count: u.parsed.unsafe_count,
                 test_fn_count: u.parsed.test_fn_count,

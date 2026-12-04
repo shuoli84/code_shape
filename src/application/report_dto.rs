@@ -97,6 +97,8 @@ pub struct NodeReportDto {
     pub pub_items: usize,
     pub fn_count: usize,
     pub max_fn_lines: usize,
+    #[serde(default)]
+    pub max_fn_complexity: usize,
     pub complexity_score: usize,
     pub unsafe_count: usize,
     pub fan_in: usize,
@@ -195,6 +197,7 @@ impl From<&RepoAnalysis> for StructuredReportDto {
                 pub_items: n.metrics.pub_items,
                 fn_count: n.metrics.fn_count,
                 max_fn_lines: n.metrics.max_fn_lines,
+                max_fn_complexity: n.metrics.max_fn_complexity,
                 complexity_score: n.metrics.complexity_score,
                 unsafe_count: n.metrics.unsafe_count,
                 fan_in: n.metrics.fan_in,

@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::domain::balance::FN_LINES_WARNING_THRESHOLD;
 use crate::domain::repo_graph::{
     ClusteredMember, DependencyEdge, EdgeKind, GraphNode, NodeKind, NodeMetrics, NodeRole,
 };
 use crate::domain::topology::{analyze_topology, TopologySummary};
 
 const MAX_THIN_LOC: usize = 120;
-const MAX_THIN_FN_LINES: usize = 90;
+const MAX_THIN_FN_LINES: usize = FN_LINES_WARNING_THRESHOLD;
 const MAX_THIN_COMPLEXITY: usize = 25;
 const INTERFACE_SEGMENTS: &[&str] = &[
     "apis",
@@ -227,6 +228,11 @@ fn create_endpoint_cluster(
         max_fn_lines: members
             .iter()
             .map(|m| m.metrics.max_fn_lines)
+            .max()
+            .unwrap_or(0),
+        max_fn_complexity: members
+            .iter()
+            .map(|m| m.metrics.max_fn_complexity)
             .max()
             .unwrap_or(0),
         complexity_score: members
