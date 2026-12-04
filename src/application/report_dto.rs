@@ -300,6 +300,7 @@ impl From<&StructuredReportDto> for AnalysisSnapshot {
                     test_lines: n.test_lines,
                     test_ratio: n.test_ratio,
                     max_fn_lines: n.max_fn_lines,
+                    max_fn_complexity: n.max_fn_complexity,
                     complexity_score: n.complexity_score,
                     unsafe_count: n.unsafe_count,
                     fan_in: n.fan_in,
@@ -360,6 +361,10 @@ pub struct NodeChangeDto {
     pub after_code_lines: usize,
     pub before_max_fn_lines: usize,
     pub after_max_fn_lines: usize,
+    #[serde(default)]
+    pub before_max_fn_complexity: usize,
+    #[serde(default)]
+    pub after_max_fn_complexity: usize,
     pub before_complexity: usize,
     pub after_complexity: usize,
     pub before_test_ratio: f64,
@@ -377,6 +382,8 @@ impl From<&NodeChange> for NodeChangeDto {
             after_code_lines: c.after_code_lines,
             before_max_fn_lines: c.before_max_fn_lines,
             after_max_fn_lines: c.after_max_fn_lines,
+            before_max_fn_complexity: c.before_max_fn_complexity,
+            after_max_fn_complexity: c.after_max_fn_complexity,
             before_complexity: c.before_complexity,
             after_complexity: c.after_complexity,
             before_test_ratio: round3(c.before_test_ratio),

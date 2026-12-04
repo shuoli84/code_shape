@@ -182,7 +182,7 @@ fn score_volume_dimension(
     if !fat_endpoints.is_empty() {
         let fat_ratio = fat_endpoints.len() as f64 / total_endpoints.max(1) as f64;
         penalty += (fat_ratio * 22.0).min(18.0);
-        fat_endpoints.sort_by(|a, b| b.metrics.code_lines.cmp(&a.metrics.code_lines));
+        fat_endpoints.sort_by_key(|a| std::cmp::Reverse(a.metrics.code_lines));
         for ep in fat_endpoints.into_iter().take(6) {
             findings.push(ImbalanceFinding {
                 kind: ImbalanceKind::FatEndpoint,

@@ -1,6 +1,7 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use crate::domain::balance::FN_LINES_WARNING_THRESHOLD;
+use crate::domain::balance::{FN_COMPLEXITY_WARNING_THRESHOLD, FN_LINES_WARNING_THRESHOLD};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffVerdict {
@@ -49,6 +50,7 @@ pub struct SnapshotNode {
     pub test_lines: usize,
     pub test_ratio: f64,
     pub max_fn_lines: usize,
+    pub max_fn_complexity: usize,
     pub complexity_score: usize,
     pub unsafe_count: usize,
     pub fan_in: usize,
@@ -109,6 +111,8 @@ pub struct NodeChange {
     pub after_code_lines: usize,
     pub before_max_fn_lines: usize,
     pub after_max_fn_lines: usize,
+    pub before_max_fn_complexity: usize,
+    pub after_max_fn_complexity: usize,
     pub before_complexity: usize,
     pub after_complexity: usize,
     pub before_test_ratio: f64,
@@ -209,138 +213,17 @@ fn diff_nodes(before: &[SnapshotNode], after: &[SnapshotNode]) -> (Vec<NodeChang
 
     for cur in after {
         if let Some(prev) = before_map.get(cur.id.as_str()) {
-            let mut reg_reasons = Vec::new();
-            let mut imp_reasons = Vec::new();
-
-            if !prev.in_cycle && cur.in_cycle {
-                reg_reasons.push("新卷入循环依赖环".to_string());
-            } else if prev.in_cycle && !cur.in_cycle {
-                imp_reasons.push("已脱离循环依赖环".to_string());
-            }
-
-            if prev.role != "fat_endpoint" && cur.role == "fat_endpoint" {
-                reg_reasons.push("膨胀为异常胖接口".to_string());
-            } else if prev.role == "fat_endpoint" && cur.role != "fat_endpoint" {
-                imp_reasons.push("已瘦身脱离异常胖接口".to_string());
-            }
-
-            let loc_diff = cur.code_lines as isize - prev.code_lines as isize;
-            if loc_diff >= 60 && cur.code_lines >= 220 {
-                reg_reasons.push(format!("体量膨胀 +{loc_diff} LOC（当前 {} LOC）", cur.code_lines));
-            } else if loc_diff <= -60 && prev.code_lines >= 220 {
-                imp_reasons.push(format!("体量瘦身 {loc_diff} LOC（当前 {} LOC）", cur.code_lines));
-            }
-
-            let fn_diff = cur.max_fn_lines as isize - prev.max_fn_lines as isize;
-            if fn_diff >= 20 && cur.max_fn_lines >= 80 {
-                reg_reasons.push(format!(
-                    "最长函数增长 +{fn_diff} 行（当前 {} 行）",
-                    cur.max_fn_lines
-                ));
-            } else if fn_diff <= -20 && prev.max_fn_lines >= 80 {
-                imp_reasons.push(format!(
-                    "最长函数拆分 {fn_diff} 行（当前 {} 行）",
-                    cur.max_fn_lines
-                ));
-            }
-
-            let cx_diff = cur.complexity_score as isize - prev.complexity_score as isize;
-            if cx_diff >= 15 && cur.complexity_score >= 30 {
-                reg_reasons.push(format!(
-                    "分支复杂度上升 +{cx_diff}（当前 {}）",
-                    cur.complexity_score
-                ));
-            } else if cx_diff <= -15 && prev.complexity_score >= 30 {
-                imp_reasons.push(format!(
-                    "分支复杂度下降 {cx_diff}（当前 {}）",
-                    cur.complexity_score
-                ));
-            }
-
-            if cur.unsafe_count > prev.unsafe_count {
-                reg_reasons.push(format!(
-                    "新增 unsafe +{}（当前 {}）",
-                    cur.unsafe_count - prev.unsafe_count,
-                    cur.unsafe_count
-                ));
-            }
-
-            let tr_diff = cur.test_ratio - prev.test_ratio;
-            if tr_diff <= -0.10 && cur.code_lines >= 80 && cur.test_ratio < 0.20 {
-                reg_reasons.push(format!(
-                    "测试占比下降 {:.0}% -> {:.0}%",
-                    prev.test_ratio * 100.0,
-                    cur.test_ratio * 100.0
-                ));
-            } else if tr_diff >= 0.12 && cur.code_lines >= 60 {
-                imp_reasons.push(format!(
-                    "测试占比提升 {:.0}% -> {:.0}%",
-                    prev.test_ratio * 100.0,
-                    cur.test_ratio * 100.0
-                ));
-            }
-
+            let (reg_reasons, imp_reasons) = compare_existing_node(prev, cur);
             if !reg_reasons.is_empty() {
-                regressions.push(NodeChange {
-                    node_id: cur.id.clone(),
-                    relative_path: cur.relative_path.clone(),
-                    is_new_file: false,
-                    reasons: reg_reasons,
-                    before_code_lines: prev.code_lines,
-                    after_code_lines: cur.code_lines,
-                    before_max_fn_lines: prev.max_fn_lines,
-                    after_max_fn_lines: cur.max_fn_lines,
-                    before_complexity: prev.complexity_score,
-                    after_complexity: cur.complexity_score,
-                    before_test_ratio: prev.test_ratio,
-                    after_test_ratio: cur.test_ratio,
-                });
+                regressions.push(build_node_change(Some(prev), cur, reg_reasons));
             }
             if !imp_reasons.is_empty() {
-                improvements.push(NodeChange {
-                    node_id: cur.id.clone(),
-                    relative_path: cur.relative_path.clone(),
-                    is_new_file: false,
-                    reasons: imp_reasons,
-                    before_code_lines: prev.code_lines,
-                    after_code_lines: cur.code_lines,
-                    before_max_fn_lines: prev.max_fn_lines,
-                    after_max_fn_lines: cur.max_fn_lines,
-                    before_complexity: prev.complexity_score,
-                    after_complexity: cur.complexity_score,
-                    before_test_ratio: prev.test_ratio,
-                    after_test_ratio: cur.test_ratio,
-                });
+                improvements.push(build_node_change(Some(prev), cur, imp_reasons));
             }
         } else {
-            let mut new_reg = Vec::new();
-            if cur.in_cycle {
-                new_reg.push("新增文件卷入循环依赖环".to_string());
-            }
-            if cur.role == "fat_endpoint" {
-                new_reg.push(format!("新增异常胖接口（{} LOC）", cur.code_lines));
-            }
-            if cur.max_fn_lines > FN_LINES_WARNING_THRESHOLD {
-                new_reg.push(format!("新增文件含超长函数（{} 行）", cur.max_fn_lines));
-            }
-            if cur.code_lines >= 120 && cur.test_lines == 0 && cur.role == "core" {
-                new_reg.push(format!("新增 {} LOC 核心模块缺少测试", cur.code_lines));
-            }
+            let new_reg = evaluate_new_node(cur);
             if !new_reg.is_empty() {
-                regressions.push(NodeChange {
-                    node_id: cur.id.clone(),
-                    relative_path: cur.relative_path.clone(),
-                    is_new_file: true,
-                    reasons: new_reg,
-                    before_code_lines: 0,
-                    after_code_lines: cur.code_lines,
-                    before_max_fn_lines: 0,
-                    after_max_fn_lines: cur.max_fn_lines,
-                    before_complexity: 0,
-                    after_complexity: cur.complexity_score,
-                    before_test_ratio: 0.0,
-                    after_test_ratio: cur.test_ratio,
-                });
+                regressions.push(build_node_change(None, cur, new_reg));
             }
         }
     }
@@ -351,8 +234,143 @@ fn diff_nodes(before: &[SnapshotNode], after: &[SnapshotNode]) -> (Vec<NodeChang
             .cmp(&a.reasons.len())
             .then_with(|| b.after_code_lines.cmp(&a.after_code_lines))
     });
-    improvements.sort_by(|a, b| b.reasons.len().cmp(&a.reasons.len()));
+    improvements.sort_by_key(|a| Reverse(a.reasons.len()));
     (regressions, improvements)
+}
+
+fn compare_existing_node(prev: &SnapshotNode, cur: &SnapshotNode) -> (Vec<String>, Vec<String>) {
+    let mut reg_reasons = Vec::new();
+    let mut imp_reasons = Vec::new();
+
+    if !prev.in_cycle && cur.in_cycle {
+        reg_reasons.push("新卷入循环依赖环".to_string());
+    } else if prev.in_cycle && !cur.in_cycle {
+        imp_reasons.push("已脱离循环依赖环".to_string());
+    }
+
+    if prev.role != "fat_endpoint" && cur.role == "fat_endpoint" {
+        reg_reasons.push("膨胀为异常胖接口".to_string());
+    } else if prev.role == "fat_endpoint" && cur.role != "fat_endpoint" {
+        imp_reasons.push("已瘦身脱离异常胖接口".to_string());
+    }
+
+    let loc_diff = cur.code_lines as isize - prev.code_lines as isize;
+    if loc_diff >= 60 && cur.code_lines >= 220 {
+        reg_reasons.push(format!("体量膨胀 +{loc_diff} LOC（当前 {} LOC）", cur.code_lines));
+    } else if loc_diff <= -60 && prev.code_lines >= 220 {
+        imp_reasons.push(format!("体量瘦身 {loc_diff} LOC（当前 {} LOC）", cur.code_lines));
+    }
+
+    let fn_diff = cur.max_fn_lines as isize - prev.max_fn_lines as isize;
+    let fn_watch_floor = FN_LINES_WARNING_THRESHOLD.saturating_sub(10);
+    if fn_diff >= 20 && cur.max_fn_lines >= fn_watch_floor {
+        reg_reasons.push(format!(
+            "最长函数增长 +{fn_diff} 行（当前 {} 行）",
+            cur.max_fn_lines
+        ));
+    } else if fn_diff <= -20 && prev.max_fn_lines >= fn_watch_floor {
+        imp_reasons.push(format!(
+            "最长函数拆分 {fn_diff} 行（当前 {} 行）",
+            cur.max_fn_lines
+        ));
+    }
+
+    let fn_cx_diff = cur.max_fn_complexity as isize - prev.max_fn_complexity as isize;
+    if fn_cx_diff >= 8 && cur.max_fn_complexity >= FN_COMPLEXITY_WARNING_THRESHOLD {
+        reg_reasons.push(format!(
+            "单函数分支复杂度上升 +{fn_cx_diff}（当前 {}）",
+            cur.max_fn_complexity
+        ));
+    } else if fn_cx_diff <= -8 && prev.max_fn_complexity >= FN_COMPLEXITY_WARNING_THRESHOLD {
+        imp_reasons.push(format!(
+            "单函数分支复杂度下降 {fn_cx_diff}（当前 {}）",
+            cur.max_fn_complexity
+        ));
+    }
+
+    let cx_diff = cur.complexity_score as isize - prev.complexity_score as isize;
+    if cx_diff >= 15 && cur.complexity_score >= 30 {
+        reg_reasons.push(format!(
+            "文件分支复杂度上升 +{cx_diff}（当前 {}）",
+            cur.complexity_score
+        ));
+    } else if cx_diff <= -15 && prev.complexity_score >= 30 {
+        imp_reasons.push(format!(
+            "文件分支复杂度下降 {cx_diff}（当前 {}）",
+            cur.complexity_score
+        ));
+    }
+
+    if cur.unsafe_count > prev.unsafe_count {
+        reg_reasons.push(format!(
+            "新增 unsafe +{}（当前 {}）",
+            cur.unsafe_count - prev.unsafe_count,
+            cur.unsafe_count
+        ));
+    }
+
+    let tr_diff = cur.test_ratio - prev.test_ratio;
+    if tr_diff <= -0.10 && cur.code_lines >= 80 && cur.test_ratio < 0.20 {
+        reg_reasons.push(format!(
+            "测试占比下降 {:.0}% -> {:.0}%",
+            prev.test_ratio * 100.0,
+            cur.test_ratio * 100.0
+        ));
+    } else if tr_diff >= 0.12 && cur.code_lines >= 60 {
+        imp_reasons.push(format!(
+            "测试占比提升 {:.0}% -> {:.0}%",
+            prev.test_ratio * 100.0,
+            cur.test_ratio * 100.0
+        ));
+    }
+
+    (reg_reasons, imp_reasons)
+}
+
+fn evaluate_new_node(cur: &SnapshotNode) -> Vec<String> {
+    let mut new_reg = Vec::new();
+    if cur.in_cycle {
+        new_reg.push("新增文件卷入循环依赖环".to_string());
+    }
+    if cur.role == "fat_endpoint" {
+        new_reg.push(format!("新增异常胖接口（{} LOC）", cur.code_lines));
+    }
+    if cur.max_fn_lines > FN_LINES_WARNING_THRESHOLD {
+        new_reg.push(format!("新增文件含超长函数（{} 行）", cur.max_fn_lines));
+    }
+    if cur.max_fn_complexity >= FN_COMPLEXITY_WARNING_THRESHOLD {
+        new_reg.push(format!(
+            "新增文件含高分支复杂度函数（单函数分支复杂度 {}）",
+            cur.max_fn_complexity
+        ));
+    }
+    if cur.code_lines >= 120 && cur.test_lines == 0 && cur.role == "core" {
+        new_reg.push(format!("新增 {} LOC 核心模块缺少测试", cur.code_lines));
+    }
+    new_reg
+}
+
+fn build_node_change(
+    prev: Option<&SnapshotNode>,
+    cur: &SnapshotNode,
+    reasons: Vec<String>,
+) -> NodeChange {
+    NodeChange {
+        node_id: cur.id.clone(),
+        relative_path: cur.relative_path.clone(),
+        is_new_file: prev.is_none(),
+        reasons,
+        before_code_lines: prev.map_or(0, |p| p.code_lines),
+        after_code_lines: cur.code_lines,
+        before_max_fn_lines: prev.map_or(0, |p| p.max_fn_lines),
+        after_max_fn_lines: cur.max_fn_lines,
+        before_max_fn_complexity: prev.map_or(0, |p| p.max_fn_complexity),
+        after_max_fn_complexity: cur.max_fn_complexity,
+        before_complexity: prev.map_or(0, |p| p.complexity_score),
+        after_complexity: cur.complexity_score,
+        before_test_ratio: prev.map_or(0.0, |p| p.test_ratio),
+        after_test_ratio: cur.test_ratio,
+    }
 }
 
 fn evaluate_verdict(
@@ -477,6 +495,7 @@ mod tests {
                 test_lines: 60,
                 test_ratio: 0.25,
                 max_fn_lines: 45,
+                max_fn_complexity: 8,
                 complexity_score: 12,
                 unsafe_count: 0,
                 fan_in: 1,
@@ -510,5 +529,48 @@ mod tests {
         assert_eq!(diff.verdict, DiffVerdict::Improved);
         assert!(diff.deltas.overall > 10.0);
         assert_eq!(diff.deltas.cycles, -1);
+    }
+
+    #[test]
+    fn detects_per_function_complexity_regression_and_improvement() {
+        let mut before = sample_snapshot(82.0, 0, 0);
+        let mut after = sample_snapshot(81.0, 0, 0);
+        after.nodes[0].max_fn_complexity = 30;
+        after.nodes.push(SnapshotNode {
+            id: "demo::branchy_new".to_string(),
+            name: "branchy_new".to_string(),
+            group_name: "svc".to_string(),
+            relative_path: "src/branchy_new.rs".to_string(),
+            role: "core".to_string(),
+            code_lines: 70,
+            test_lines: 20,
+            test_ratio: 0.22,
+            max_fn_lines: 50,
+            max_fn_complexity: 28,
+            complexity_score: 28,
+            unsafe_count: 0,
+            fan_in: 0,
+            fan_out: 1,
+            in_cycle: false,
+        });
+
+        let reg_diff = compare_snapshots(&before, &after);
+        assert_eq!(reg_diff.node_regressions.len(), 2);
+        assert!(reg_diff
+            .node_regressions
+            .iter()
+            .any(|c| c.node_id == "demo::svc" && c.after_max_fn_complexity == 30));
+        assert!(reg_diff
+            .node_regressions
+            .iter()
+            .any(|c| c.node_id == "demo::branchy_new" && c.is_new_file));
+
+        before.nodes[0].max_fn_complexity = 32;
+        after.nodes.pop();
+        after.nodes[0].max_fn_complexity = 12;
+        let imp_diff = compare_snapshots(&before, &after);
+        assert_eq!(imp_diff.node_improvements.len(), 1);
+        assert_eq!(imp_diff.node_improvements[0].before_max_fn_complexity, 32);
+        assert_eq!(imp_diff.node_improvements[0].after_max_fn_complexity, 12);
     }
 }

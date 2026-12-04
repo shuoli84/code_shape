@@ -128,9 +128,11 @@ impl DiagramRendererPort for ResvgDiagramRenderer {
         options: DiagramRenderOptions,
     ) -> Result<Vec<u8>, AppError> {
         let svg = build_standalone_svg(analysis, options);
-        let mut usvg_opt = resvg::usvg::Options::default();
-        usvg_opt.fontdb = self.load_fontdb();
-        usvg_opt.font_family = "PingFang SC".to_string();
+        let usvg_opt = resvg::usvg::Options {
+            fontdb: self.load_fontdb(),
+            font_family: "PingFang SC".to_string(),
+            ..Default::default()
+        };
 
         let tree = resvg::usvg::Tree::from_str(&svg, &usvg_opt)
             .map_err(|e| AppError::RenderFailed(format!("SVG 解析失败: {e}")))?;
@@ -474,7 +476,7 @@ fn append_tower_bullseye_and_labels(
     ));
 
     let mut ranked = planar.sectors.clone();
-    ranked.sort_by(|a, b| b.code_lines.cmp(&a.code_lines));
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.code_lines));
     let top_groups: HashSet<String> = ranked.into_iter().take(18).map(|s| s.group_name).collect();
 
     for sector in &planar.sectors {
@@ -770,7 +772,7 @@ fn build_polyhedron_markup(
     }
 
     let mut ranked_hulls = poly.group_hulls.clone();
-    ranked_hulls.sort_by(|a, b| b.code_lines.cmp(&a.code_lines));
+    ranked_hulls.sort_by_key(|a| std::cmp::Reverse(a.code_lines));
     for hull in ranked_hulls.into_iter().take(14) {
         let top_y = hull
             .polygon

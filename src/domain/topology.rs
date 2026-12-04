@@ -85,7 +85,7 @@ fn detect_mutual_group_pairs(
             }
         }
     }
-    pairs.sort_by(|x, y| (y.a_to_b + y.b_to_a).cmp(&(x.a_to_b + x.b_to_a)));
+    pairs.sort_by_key(|x| std::cmp::Reverse(x.a_to_b + x.b_to_a));
     pairs
 }
 

@@ -2,7 +2,7 @@ use syn::visit::{self, Visit};
 use syn::{
     Attribute, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprTry, ExprUnsafe, ExprWhile,
     ImplItemFn, Item, ItemConst, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStatic, ItemStruct,
-    ItemTrait, ItemType, ItemUse, Meta, UseTree, Visibility,
+    ItemTrait, ItemType, ItemUse, Meta, TraitItemFn, UseTree, Visibility,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -255,6 +255,30 @@ impl<'ast> Visit<'ast> for AstCollector<'_> {
         visit::visit_impl_item_fn(self, node);
         if let Some(fn_cx) = self.fn_complexity_stack.pop() {
             self.max_fn_complexity = self.max_fn_complexity.max(fn_cx);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        if self.in_test_scope {
+            visit::visit_trait_item_fn(self, node);
+            return;
+        }
+
+        if node.sig.unsafety.is_some() {
+            self.unsafe_count += 1;
+        }
+
+        if let Some(block) = &node.default {
+            self.fn_count += 1;
+            let fn_lines = count_effective_body_lines(self.source_lines, self.line_kinds, block);
+            self.max_fn_lines = self.max_fn_lines.max(fn_lines);
+            self.fn_complexity_stack.push(0);
+            visit::visit_trait_item_fn(self, node);
+            if let Some(fn_cx) = self.fn_complexity_stack.pop() {
+                self.max_fn_complexity = self.max_fn_complexity.max(fn_cx);
+            }
+        } else {
+            visit::visit_trait_item_fn(self, node);
         }
     }
 
@@ -627,5 +651,35 @@ pub fn empty_fn() {}
         // branchy complexity: for(1) + if(1) + match(3 arms) = 5; well_documented = 1 -> file total = 6, max_fn = 5
         assert_eq!(parsed.max_fn_complexity, 5);
         assert_eq!(parsed.complexity_score, 6);
+    }
+
+    #[test]
+    fn trait_default_methods_count_effective_lines_complexity_and_unsafe() {
+        let src = r#"
+pub trait Processor {
+    fn required_only(&self, x: i32) -> i32;
+    unsafe fn raw_hook(&self, ptr: *const u8);
+
+    /// Trait default method doc comment (excluded from effective body lines)
+    fn process_default(&self, items: &[i32]) -> i32 {
+        let mut total = 0;
+        for &v in items {
+            if v > 0 {
+                total += match v % 2 {
+                    0 => v,
+                    _ => v + 1,
+                };
+            }
+        }
+        total
+    }
+}
+"#;
+        let parsed = parse_rust_source(src, false);
+        assert_eq!(parsed.fn_count, 1); // only default implementation body counts
+        assert_eq!(parsed.max_fn_lines, 10);
+        assert_eq!(parsed.max_fn_complexity, 4); // for(1) + if(1) + match(2 arms)
+        assert_eq!(parsed.complexity_score, 4);
+        assert_eq!(parsed.unsafe_count, 1); // unsafe fn raw_hook
     }
 }
